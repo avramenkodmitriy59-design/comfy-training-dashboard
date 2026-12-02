@@ -293,39 +293,49 @@ def _extend_tenure(person, rows, today):
 
 
 class _Company:
-    """«Історія працівника (компанія)»: rows by tab number and by full name."""
+    """«Історія працівника (компанія)»: rows by tab number and by full name.
+    Light on memory: only (tab, name) for the whole company is loaded; the full
+    rows of a person are read on demand (indexed by tab) — the dataset needs a
+    few hundred people out of ~27k."""
 
     def __init__(self, conn):
-        self.by_tab, self.by_name = {}, {}
+        self.conn, self._rows, self.tabs, self.by_name = conn, {}, set(), {}
         try:
-            rows = conn.execute("SELECT tab, name, position, dept, unit, status, date_start, date_end FROM company_history "
-                                "ORDER BY tab, date_start").fetchall()
+            names = conn.execute("SELECT tab, MAX(name) AS name FROM company_history GROUP BY tab").fetchall()
         except Exception:  # noqa: BLE001 — an old DB without the table
-            rows = []
-        for r in rows:
-            self.by_tab.setdefault(r["tab"], []).append(dict(r))
-        for tab, rs in self.by_tab.items():
-            self.by_name.setdefault(match_key(rs[-1]["name"]), set()).add(tab)
+            names = []
+        for r in names:
+            self.tabs.add(r["tab"])
+            self.by_name.setdefault(match_key(r["name"]), set()).add(r["tab"])
+        # words of each name key, split once (the fuzzy lookups below scan them)
+        self._words = [(k.split(), t) for k, t in self.by_name.items()]
+
+    def rows(self, tab):
+        if tab not in self._rows:
+            self._rows[tab] = [dict(r) for r in self.conn.execute(
+                "SELECT tab, name, position, dept, unit, status, date_start, date_end FROM company_history "
+                "WHERE tab = ? ORDER BY date_start", (tab,)).fetchall()] if tab in self.tabs else []
+        return self._rows[tab]
 
     def _find(self, tab, name):
-        if tab and tab in self.by_tab:
-            return self.by_tab[tab]
+        if tab and tab in self.tabs:
+            return self.rows(tab)
         key = match_key(name)
         tabs = self.by_name.get(key)
         words = key.split()
         if not tabs and len(words) == 2:  # «Музика Назар» — surname + first name, unique
-            tabs = set().union(*(t for k, t in self.by_name.items() if k.split()[:2] == words))
+            tabs = set().union(*(t for w, t in self._words if w[:2] == words))
         if not tabs and len(words) >= 2:  # one-letter typo in the first name («Назарів» / «Назарій»)
-            tabs = set().union(*(t for k, t in self.by_name.items()
-                                 if k.split()[:1] == words[:1] and len(k.split()) > 1 and _one_edit_apart(k.split()[1], words[1])))
+            tabs = set().union(*(t for w, t in self._words
+                                 if w[:1] == words[:1] and len(w) > 1 and _one_edit_apart(w[1], words[1])))
         if tabs and len(tabs) == 1:
-            return self.by_tab[next(iter(tabs))]
+            return self.rows(next(iter(tabs)))
         return None
 
     def left_as(self, tab, on):
         """Why someone left the store network on `on`: «Перехід поза магазини» when the
         company history shows a post outside the stores from then, else «Звільнення»."""
-        for r in self.by_tab.get(tab) or []:
+        for r in self.rows(tab):
             if (r["date_end"] or "") >= on and r["status"] != "Звільнений" and str(r["unit"] or "") != "Магазини":
                 return "Перехід поза магазини"
         return "Звільнення"
