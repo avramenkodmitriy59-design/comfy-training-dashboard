@@ -2468,6 +2468,20 @@ function findLh3Sheet(wb) {
   return null;
 }
 
+// split rows into request bodies under the proxy's size limit (413 otherwise):
+// by bytes, not by a fixed number of rows — company rows are much longer
+function sizeChunks(rows, maxBytes = 500000) {
+  const enc = new TextEncoder();
+  const out = []; let cur = []; let bytes = 0;
+  rows.forEach((r) => {
+    const b = enc.encode(JSON.stringify(r)).length + 1;
+    if (cur.length && bytes + b > maxBytes) { out.push(cur); cur = []; bytes = 0; }
+    cur.push(r); bytes += b;
+  });
+  if (cur.length) out.push(cur);
+  return out;
+}
+
 async function handleReserveUpload() {
   const files = Array.from(document.getElementById('up-reserve').files || []);
   const statusEl = document.getElementById('up-reserve-status');
@@ -2490,11 +2504,10 @@ async function handleReserveUpload() {
           String(r[i('Tabn')]).trim(), r[i('ПІБ')], r[i('Посада')], r[i('Департамент')], r[i('Підрозділ')], r[i('Статус')],
           excelIsoDate(r[i('DateFrom')]), excelIsoDate(r[i('DateTo')]),
         ]);
-        const size = 4000;
-        const total = Math.ceil(rows.length / size);
-        for (let p = 0; p < total; p++) {
-          statusEl.textContent = `Історія працівника (компанія): ${Math.round((p / total) * 100)}%…`;
-          await api('/api/upload-company-history', { method: 'POST', body: JSON.stringify({ rows: rows.slice(p * size, (p + 1) * size), part: p, parts: total }) });
+        const chunks = sizeChunks(rows);
+        for (let p = 0; p < chunks.length; p++) {
+          statusEl.textContent = `Історія працівника (компанія): ${Math.round((p / chunks.length) * 100)}%…`;
+          await api('/api/upload-company-history', { method: 'POST', body: JSON.stringify({ rows: chunks[p], part: p, parts: chunks.length }) });
         }
         showToast(`Історію працівника (компанія) завантажено: ${fmtNum(rows.length)} рядків.`);
       } else if (lh3) {
@@ -2507,11 +2520,10 @@ async function handleReserveUpload() {
           String(r[i('Таб номер')]).trim(), r[i('ПІБ')], r[i('Посада')], r[i('Магазин')], r[i('Статус')],
           excelIsoDate(r[i('Дата початку')]), excelIsoDate(r[i('Дата кінця')]),
         ]);
-        const size = 4000;
-        const total = Math.ceil(rows.length / size);
-        for (let p = 0; p < total; p++) {
-          statusEl.textContent = `Історія працівника: ${Math.round((p / total) * 100)}%…`;
-          await api('/api/upload-employee-history', { method: 'POST', body: JSON.stringify({ rows: rows.slice(p * size, (p + 1) * size), part: p, parts: total }) });
+        const chunks = sizeChunks(rows);
+        for (let p = 0; p < chunks.length; p++) {
+          statusEl.textContent = `Історія працівника: ${Math.round((p / chunks.length) * 100)}%…`;
+          await api('/api/upload-employee-history', { method: 'POST', body: JSON.stringify({ rows: chunks[p], part: p, parts: chunks.length }) });
         }
         showToast(`Історію працівника завантажено: ${fmtNum(rows.length)} рядків.`);
       } else if (parts) {

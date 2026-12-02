@@ -537,6 +537,7 @@ table.data-table tr.row-clickable:hover td { background: #f0f2f5; }
    to .lh-root so they don't touch the rest of the dashboard. */
 .lh-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .lh-root .tabs.lh-tabs { margin-bottom: 0; }
+.lh-root .lh-tabs > .tab-btn, .lh-root .lh-switch .tab-btn { padding-left: 12px; padding-right: 12px; }
 /* «Кадровий резерв | HiPo» — a switch (white track, the chosen side grey), then the programmes */
 .lh-root .lh-tabs { align-items: center; }
 .lh-root .lh-switch { display: flex; align-items: stretch; background: var(--color-card); border-radius: 12px; padding: 3px; margin-right: 6px; }
@@ -647,7 +648,8 @@ table.data-table tr.row-clickable:hover td { background: #f0f2f5; }
 .tl-sub { font-size: 12px; color: var(--color-graphite-light, var(--color-muted)); }
 .footnote { font-size: 12px; color: var(--color-muted); line-height: 1.55; margin-top: 10px; }
 
-.lh-side { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+/* region + settings stay on the tabs' row, at the right (and right-aligned if they wrap) */
+.lh-side { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-left: auto; }
 .lh-side .filter-field { min-width: 200px; }
 .lh-side [hidden] { display: none !important; }
 
@@ -790,7 +792,7 @@ select:not(.st-sel):not(.lh-status):focus, .search-input:focus, input[type="text
 /* region next to the LH tabs: label on the left, field as tall as «⚙️ Налаштування» */
 .lh-side #ff-reg-side { flex-direction: row; align-items: center; gap: 8px; min-width: 0; }
 .lh-side #ff-reg-side label { margin: 0; }
-.lh-side #ff-reg-side select { padding: 7px 10px; font-size: 13px; min-width: 200px; }
+.lh-side #ff-reg-side select { padding: 7px 10px; font-size: 13px; min-width: 140px; }
 
 /* sign-in: the card turns into a progress view while Feed checks the login
    and the dashboard loads */
