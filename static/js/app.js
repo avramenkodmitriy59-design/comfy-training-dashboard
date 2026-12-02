@@ -757,10 +757,44 @@ async function doLogin() {
   }
 }
 
-// Sync on login (see maybe_start_feed_auto): the server refreshes the
-// current quarter from Feed in the background; show that it's running and
-// reload the open tab once it's done.
+// Feed jobs run on the server in the background: the sync on login (see
+// maybe_start_feed_auto) and «Оновити з Feed». The note next to the name
+// shows that one is running; when it ends the open tab reloads. The job
+// started from this page is remembered (also across a reload) so its result
+// comes as a toast even if the window was closed.
 let feedAutoTimer = null;
+let feedModalJob = null; // job the «Оновити з Feed» window is following right now
+let lastFeedResult = null; // result of this page's last manual job, shown when the window is reopened
+let myFeedJobId = (() => { try { return Number(sessionStorage.getItem('feedJob')) || null; } catch { return null; } })();
+function setMyFeedJob(id) {
+  myFeedJobId = id;
+  try { if (id) sessionStorage.setItem('feedJob', id); else sessionStorage.removeItem('feedJob'); } catch { /* storage off */ }
+}
+
+async function reloadAfterFeed() {
+  await loadPositionsConfig();
+  await loadStreams();
+  renderPositionSwitch();
+  state.selectedPeriodId = null;
+  if (state.trainees) state.trainees.data = null;
+  await refreshAll();
+}
+
+const feedReportName = (s) => (s.streamType === 'overall' ? 'Все навчання' : s.streamType === 'trainees' ? 'Стажери'
+  : `Атестація: ${s.streamKey || FEED_ATT_TYPE_LABELS[s.attType] || s.attType}`);
+
+function feedJobToast(job) {
+  const r = job.result || {};
+  if (job.status === 'error' || r.error) {
+    showToast(`Не вдалося оновити з Feed: ${r.error || 'невідома помилка'}`, true, 10000);
+    return;
+  }
+  const skipped = r.skipped || [];
+  showToast(`Оновлено з Feed «${r.label}»: збережено ${r.saved.length} звіт(ів)`
+    + (skipped.length ? `, пропущено ${skipped.length} (${skipped.map(feedReportName).join(', ')}) — причини у вікні «Оновити з Feed»` : ''),
+  skipped.length > 0, 10000);
+}
+
 async function watchFeedAuto(wasRunning = false) {
   clearTimeout(feedAutoTimer);
   const el = document.getElementById('feed-auto-note');
@@ -769,25 +803,33 @@ async function watchFeedAuto(wasRunning = false) {
   el.classList.toggle('running', !!st.running);
   if (st.running) {
     el.textContent = 'Оновлюю дані з Feed…';
-    el.title = 'Звіти за поточний квартал оновлюються у фоні, можна працювати';
+    el.title = 'Звіти з Feed оновлюються у фоні, можна працювати';
     el.hidden = false;
     feedAutoTimer = setTimeout(() => watchFeedAuto(true), 15000);
     return;
   }
   el.hidden = true; // the time of the last update is shown in «Востаннє оновлено» on each tab
-  if (wasRunning) {
-    await loadPositionsConfig();
-    await loadStreams();
-    renderPositionSwitch();
-    state.selectedPeriodId = null;
-    if (state.trainees) state.trainees.data = null;
-    await refreshAll();
+  // the open «Оновити з Feed» window shows the result itself
+  if (feedModalJob && document.getElementById('feed-form')) return;
+  let mine = null;
+  if (myFeedJobId) {
+    try { mine = await api(`/api/feed-job/${myFeedJobId}`); } catch { /* gone */ }
+    setMyFeedJob(null);
+  }
+  if (!wasRunning && !mine) return;
+  await reloadAfterFeed();
+  if (mine) {
+    if (mine.result && !mine.result.error) lastFeedResult = mine.result;
+    feedJobToast(mine);
+  } else {
     showToast(st.lastSaved ? 'Дані з Feed оновлено' : 'Не вдалося оновити дані з Feed, показано попередні');
   }
 }
 
 async function doLogout() {
   clearTimeout(feedAutoTimer);
+  setMyFeedJob(null);
+  lastFeedResult = null;
   await api('/api/logout', { method: 'POST' });
   showLogin();
 }
@@ -2339,7 +2381,7 @@ function openUploadModal() {
         <div class="field-group">
           <label>Кадровий резерв (Leader Hub)</label>
           <input type="file" id="up-reserve" accept=".xls,.xlsx" multiple>
-          <div class="field-hint">Файл учасників Leader Hub (аркуші «Учасники» і, за бажанням, «Магазини») та/або «Історія працівника» з BI «Аналітика. Роздріб». Тип файлу визначається автоматично. Учасники замінюють лише ті потоки, що є у файлі; історія замінюється повністю.</div>
+          <div class="field-hint">Файл учасників Leader Hub (аркуші «Учасники» і, за бажанням, «Магазини»), таблиця Leader Hub 3.0 (Відбір, КТ 1–3, Фінальний статус), «Історія працівника» з BI «Аналітика. Роздріб» та/або «Історія працівника (компанія)» — уся компанія з офісом і регіонами (Tabn, Департамент, Підрозділ, DateFrom). Тип файлу визначається автоматично. Учасники замінюють лише ті потоки, що є у файлі; історія замінюється повністю.</div>
           <button type="button" class="btn btn-secondary btn-sm" id="up-reserve-go" style="margin-top:6px;">Завантажити для кадрового резерву</button>
           <div class="field-hint" id="up-reserve-status"></div>
         </div>
@@ -2390,6 +2432,42 @@ function sheetRowsByHeader(sheet, required) {
   return { idx: (h) => cols.indexOf(h), rows: rows.slice(hi + 1).filter((r) => r && r.length) };
 }
 
+// Leader Hub 3.0 file: a header row with «Ім'я учасника» and «Відбір», the
+// check-points «КТ 1..3» (dates in brackets) and «Фінальний статус». The stream
+// year — from the sheet name / title rows, else the current year.
+function findLh3Sheet(wb) {
+  const norm = (c) => String(c ?? '').trim().toLowerCase().replace(/[’ʼ`']/g, '');
+  for (const name of wb.SheetNames) {
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '' });
+    const hi = rows.findIndex((r) => r && r.some((c) => norm(c).startsWith('імя учасника')) && r.some((c) => norm(c).startsWith('відбір')));
+    if (hi < 0) continue;
+    const head = rows[hi].map(norm);
+    const col = (prefix) => head.findIndex((c) => c.startsWith(prefix));
+    const raw = rows[hi].map((c) => String(c ?? ''));
+    const title = [name, ...rows.slice(0, hi).flat().map((c) => String(c ?? ''))].join(' ');
+    const ym = title.match(/20\d\d/);
+    const year = ym ? Number(ym[0]) : new Date().getFullYear();
+    // «Відбір (01.06)» -> start; «КТ 3 (12-16.10)» -> end
+    const dateOf = (i, last) => {
+      const m = (raw[i] || '').match(/\((\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?\.(\d{1,2})\)/);
+      if (!m) return '';
+      const d = last && m[2] ? m[2] : m[1];
+      return `${year}-${String(m[3]).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    };
+    const c = { reg: col('регіон'), store: col('магазин'), name: col('імя учасника'), sel: col('відбір'),
+      kt1: col('кт 1'), kt2: col('кт 2'), kt3: col('кт 3'), fin: col('фінальний статус') };
+    const cell = (r, i) => (i >= 0 ? r[i] : '');
+    const participants = rows.slice(hi + 1).filter((r) => r && String(cell(r, c.name)).trim()).map((r) => ({
+      program: 'LH3', year, name: String(cell(r, c.name)).trim(), region: cell(r, c.reg), store: cell(r, c.store),
+      status: String(cell(r, c.fin) || '').replace(/^[—–-]$/, ''),
+      stages: { sel: cell(r, c.sel), kt1: cell(r, c.kt1), kt2: cell(r, c.kt2), kt3: cell(r, c.kt3) },
+    }));
+    const streams = [{ program: 'LH3', year, dateStart: dateOf(c.sel, false), dateEnd: dateOf(c.kt3, true) }];
+    return { participants, streams, year };
+  }
+  return null;
+}
+
 async function handleReserveUpload() {
   const files = Array.from(document.getElementById('up-reserve').files || []);
   const statusEl = document.getElementById('up-reserve-status');
@@ -2401,9 +2479,29 @@ async function handleReserveUpload() {
       statusEl.textContent = `Читаю «${file.name}»…`;
       const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
       const history = sheetRowsByHeader(wb.Sheets[wb.SheetNames[0]], ['Таб номер', 'ПІБ', 'Посада', 'Магазин', 'Дата початку', 'Дата кінця']);
+      // the whole-company export (office, regions, IT…): a second history
+      const company = history ? null : sheetRowsByHeader(wb.Sheets[wb.SheetNames[0]], ['ПІБ', 'Посада', 'Tabn', 'DateFrom', 'DateTo']);
       const partSheet = wb.Sheets['Учасники'] || wb.Sheets[wb.SheetNames[0]];
       const parts = sheetRowsByHeader(partSheet, ['Програма', 'Потік', 'ПІБ', 'Статус']);
-      if (history) {
+      const lh3 = history || parts || company ? null : findLh3Sheet(wb);
+      if (company) {
+        const i = company.idx;
+        const rows = company.rows.filter((r) => r[i('Tabn')] !== undefined && r[i('Tabn')] !== '' && r[i('ПІБ')]).map((r) => [
+          String(r[i('Tabn')]).trim(), r[i('ПІБ')], r[i('Посада')], r[i('Департамент')], r[i('Підрозділ')], r[i('Статус')],
+          excelIsoDate(r[i('DateFrom')]), excelIsoDate(r[i('DateTo')]),
+        ]);
+        const size = 4000;
+        const total = Math.ceil(rows.length / size);
+        for (let p = 0; p < total; p++) {
+          statusEl.textContent = `Історія працівника (компанія): ${Math.round((p / total) * 100)}%…`;
+          await api('/api/upload-company-history', { method: 'POST', body: JSON.stringify({ rows: rows.slice(p * size, (p + 1) * size), part: p, parts: total }) });
+        }
+        showToast(`Історію працівника (компанія) завантажено: ${fmtNum(rows.length)} рядків.`);
+      } else if (lh3) {
+        if (!lh3.participants.length) throw new Error(`«${file.name}»: у таблиці Leader Hub 3.0 немає учасників.`);
+        const resp = await api('/api/upload-lh-participants', { method: 'POST', body: JSON.stringify({ participants: lh3.participants, stores: [], streams: lh3.streams }) });
+        showToast(`Leader Hub 3.0 · ${lh3.year}: завантажено ${resp.participants} учасників.`);
+      } else if (history) {
         const i = history.idx;
         const rows = history.rows.filter((r) => r[i('Таб номер')] !== undefined && r[i('Таб номер')] !== '').map((r) => [
           String(r[i('Таб номер')]).trim(), r[i('ПІБ')], r[i('Посада')], r[i('Магазин')], r[i('Статус')],
@@ -2777,6 +2875,60 @@ function openFeedSyncModal() {
   });
   document.getElementById('feed-form').addEventListener('submit', (e) => { e.preventDefault(); handleFeedSync(); });
   document.getElementById('feed-login').focus();
+  if (myFeedJobId) followFeedJob(myFeedJobId);
+  else if (lastFeedResult) renderFeedResult(lastFeedResult, 'Останнє оновлення');
+}
+
+function renderFeedResult(resp, title) {
+  const resultEl = document.getElementById('feed-result');
+  if (!resultEl) return;
+  const savedHtml = resp.saved.map((s) => `<li>${escapeHtml(feedReportName(s))} — ${fmtNum(s.rowsCount)} співробітників</li>`).join('');
+  const skippedHtml = resp.skipped.map((s) => `<li class="error-text">${escapeHtml(feedReportName(s))}: ${escapeHtml(s.reason)}</li>`).join('');
+  const unclassified = [...new Set(resp.saved.flatMap((s) => s.unclassifiedPositions))];
+  resultEl.innerHTML = `
+    <div class="field-hint" style="margin-bottom:8px;">${escapeHtml(title)} «${escapeHtml(resp.label)}»:</div>
+    <ul style="margin:0 0 8px 18px;">${savedHtml}${skippedHtml}</ul>
+    ${unclassified.length ? `<div class="field-hint">Нові посади для класифікації: ${unclassified.map(escapeHtml).join(', ')} — перевірте «Класифікацію посад».</div>` : ''}
+  `;
+}
+
+// Follow a manual job while the window is open; closing the window hands it
+// over to the note next to the name (watchFeedAuto), which toasts the result.
+async function followFeedJob(jobId) {
+  const btn = document.getElementById('feed-submit');
+  const errorEl = document.getElementById('feed-error');
+  const resultEl = document.getElementById('feed-result');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span> Оновлюю у фоні…';
+  resultEl.innerHTML = '<div class="field-hint">Звіти завантажуються з Feed кілька хвилин. Вікно можна закрити й працювати далі — коли завершиться, з\'явиться повідомлення.</div>';
+  document.getElementById('feed-cancel').textContent = 'Закрити';
+  feedModalJob = jobId;
+  let job;
+  try {
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 3000));
+      if (!document.getElementById('feed-form')) return; // closed — the note next to the name takes over
+      try { job = await api(`/api/feed-job/${jobId}`); } catch { continue; } // a network blip: keep waiting
+      if (job.status !== 'running') break;
+    }
+  } finally {
+    feedModalJob = null;
+  }
+  setMyFeedJob(null);
+  watchFeedAuto(); // the job is over: hide the note, no second reload/toast
+  btn.disabled = false;
+  if (job.status === 'error' || !job.result || job.result.error) {
+    resultEl.innerHTML = '';
+    errorEl.textContent = (job.result && job.result.error) || 'Не вдалося оновити з Feed';
+    btn.textContent = 'Оновити';
+    return;
+  }
+  lastFeedResult = job.result;
+  await reloadAfterFeed();
+  if (!document.getElementById('feed-form')) { feedJobToast(job); return; }
+  renderFeedResult(job.result, 'Оновлено');
+  btn.textContent = 'Оновити ще раз';
+  showToast(`Оновлено з Feed: ${job.result.saved.length} звіт(ів) за «${job.result.label}».`);
 }
 
 async function handleFeedSync() {
@@ -2807,39 +2959,15 @@ async function handleFeedSync() {
       body: JSON.stringify({ login, password: passwordEl.value, attPeriod: `${year}-${quarter}`, reports }),
     });
     passwordEl.value = '';
-    // the reports are pulled in the background (minutes); wait for the job
-    let job;
-    for (;;) {
-      await new Promise((r) => setTimeout(r, 3000));
-      job = await api(`/api/feed-job/${start.jobId}`);
-      if (job.status !== 'running') break;
-    }
-    if (job.status === 'error' || !job.result || job.result.error) throw new Error((job.result && job.result.error) || 'Не вдалося оновити з Feed');
-    const resp = job.result;
-    await loadPositionsConfig();
-    await loadStreams();
-    renderPositionSwitch();
-    state.selectedPeriodId = null;
-    if (state.trainees) state.trainees.data = null;
-    await refreshAll();
-    const reportName = (s) => (s.streamType === 'overall' ? 'Все навчання' : s.streamType === 'trainees' ? 'Стажери' : `Атестація: ${s.streamKey || FEED_ATT_TYPE_LABELS[s.attType] || s.attType}`);
-    const savedHtml = resp.saved.map((s) => `<li>${escapeHtml(reportName(s))} — ${fmtNum(s.rowsCount)} співробітників</li>`).join('');
-    const skippedHtml = resp.skipped.map((s) => `<li class="error-text">${escapeHtml(reportName(s))}: ${escapeHtml(s.reason)}</li>`).join('');
-    const unclassified = [...new Set(resp.saved.flatMap((s) => s.unclassifiedPositions))];
-    resultEl.innerHTML = `
-      <div class="field-hint" style="margin-bottom:8px;">Оновлено «${escapeHtml(resp.label)}»:</div>
-      <ul style="margin:0 0 8px 18px;">${savedHtml}${skippedHtml}</ul>
-      ${unclassified.length ? `<div class="field-hint">Нові посади для класифікації: ${unclassified.map(escapeHtml).join(', ')} — перевірте «Класифікацію посад».</div>` : ''}
-    `;
-    btn.disabled = false;
-    btn.textContent = 'Оновити ще раз';
-    document.getElementById('feed-cancel').textContent = 'Закрити';
-    showToast(`Оновлено з Feed: ${resp.saved.length} звіт(ів) за «${resp.label}».`);
+    setMyFeedJob(start.jobId);
+    watchFeedAuto(true); // the note next to the name, in case the window is closed
   } catch (e) {
     errorEl.textContent = e.message;
     btn.disabled = false;
     btn.textContent = 'Оновити';
+    return;
   }
+  await followFeedJob(myFeedJobId);
 }
 
 /* ===================== trainees ("Стажери") ===================== */
@@ -3073,7 +3201,7 @@ function renderTraineeList(scoped) {
 // The tab itself lives in static/js/reserve.js (LeaderHub.mount — tabs
 // Кадровий резерв / Leader Hub 1.0 / 2.0, built on the team's prototype);
 // here: loading /api/reserve and the editing actions it calls back into.
-const LH_PROGRAMS = { LH1: 'LH 1.0', LH2: 'LH 2.0', TZ: 'LH БЕК' };
+const LH_PROGRAMS = { LH1: 'LH 1.0', LH2: 'LH 2.0', TZ: 'LH БЕК', LH3: 'LH 3.0' };
 
 async function renderReserveView() {
   const area = document.getElementById('content-area');
@@ -3096,7 +3224,7 @@ async function renderReserveView() {
     // the latest of the two sources (participants file, «Історія працівника»); details on hover
     const latest = ['lh_participants', 'employee_history'].map((k) => ups[k] && ups[k].uploadedAt).filter(Boolean).sort().pop();
     const up = (k) => (ups[k] ? `${fmtNum(ups[k].rows)} · ${fmtUploadedAt(ups[k].uploadedAt)}` : 'не завантажено');
-    const title = `Учасники: ${up('lh_participants')}\nІсторія працівника (BI): ${up('employee_history')}`;
+    const title = `Учасники: ${up('lh_participants')}\nІсторія працівника (BI): ${up('employee_history')}\nІсторія працівника (компанія): ${up('company_history')}`;
     const unmatched = Object.values(rs.data.people).filter((p) => !p.matchedBy).length;
     return `<span title="${escapeHtml(title)}">${latest ? `Востаннє оновлено: ${fmtUploadedAt(latest)}` : 'Дані ще не завантажено'}</span>${unmatched && state.role !== 'hr' ? ` · <span class="error-text">не знайдено в історії: ${unmatched}</span>` : ''}`;
   };
@@ -3177,7 +3305,7 @@ function openLhSettingsModal(program, reload, sel = {}) {
         <button class="modal-close" id="ls-close">✕</button>
         <h2>⚙️ Налаштування Leader Hub</h2>
         <div class="field-group"><label>1. Проєкт</label>
-          <div class="tabs small" id="ls-prog">${progBtn('LH1', 'Leader Hub 1.0 · резерв на Заступника')}${progBtn('LH2', 'Leader Hub 2.0 · резерв на Директора')}${progBtn('TZ', 'Leader Hub БЕК · резерв на Товарознавця')}</div></div>
+          <div class="tabs small" id="ls-prog">${progBtn('LH1', 'Leader Hub 1.0 · резерв на Заступника')}${progBtn('LH2', 'Leader Hub 2.0 · резерв на Директора')}${progBtn('TZ', 'Leader Hub БЕК · резерв на Товарознавця')}${progBtn('LH3', 'Leader Hub 3.0 · на Регіонального керівника')}</div></div>
         <div class="field-group"><label>2. Потоки й період проведення</label>
           <p class="modal-subtitle" style="margin:0 0 8px;">Від дати старту рахуються призначення й «Швидкість виходу на посаду». Оберіть потік, щоб керувати учасниками.</p>
           <div class="table-scroll"><table class="data-table">
@@ -3259,7 +3387,7 @@ function openNewStreamModal(program = 'LH1') {
       <h2>Новий потік Leader Hub</h2>
       <div style="display:flex; gap:16px; flex-wrap:wrap;">
         <div class="field-group"><label>Програма</label>
-          <select id="ns-program"><option value="LH1" ${program === 'LH1' ? 'selected' : ''}>LH 1.0 — резерв на заступника</option><option value="LH2" ${program === 'LH2' ? 'selected' : ''}>LH 2.0 — резерв на директора</option><option value="TZ" ${program === 'TZ' ? 'selected' : ''}>LH БЕК — резерв на товарознавця</option></select></div>
+          <select id="ns-program"><option value="LH2" ${program === 'LH2' ? 'selected' : ''}>LH 2.0 — резерв на директора</option><option value="LH1" ${program === 'LH1' ? 'selected' : ''}>LH 1.0 — резерв на заступника</option><option value="TZ" ${program === 'TZ' ? 'selected' : ''}>LH БЕК — резерв на товарознавця</option></select></div>
         <div class="field-group"><label>Рік потоку</label><input type="number" id="ns-year" value="${new Date().getFullYear()}" style="width:110px;"></div>
         <div class="field-group"><label>Дати (необов'язково)</label>
           <div style="display:flex; gap:8px;"><input type="date" id="ns-start"><input type="date" id="ns-end"></div></div>
@@ -3376,7 +3504,7 @@ function openAddPotentialModal(program, reload) {
       <h2>Додати потенційного</h2>
       <p class="modal-subtitle">Кого можна залучити в програму. Оберіть магазин, щоб побачити всіх, хто там працює, або знайдіть людину за ПІБ / таб. номером (за «Історією працівника»).</p>
       <div class="field-group"><label>Потенційний на</label>
-        <select id="pp-program"><option value="TZ" ${program === 'TZ' ? 'selected' : ''}>Товарознавця (LH БЕК)</option><option value="LH1" ${program === 'LH1' ? 'selected' : ''}>Заступника (LH 1.0)</option><option value="LH2" ${program === 'LH2' ? 'selected' : ''}>Директора (LH 2.0)</option></select></div>
+        <select id="pp-program"><option value="LH2" ${program === 'LH2' ? 'selected' : ''}>Директора (LH 2.0)</option><option value="LH1" ${program === 'LH1' ? 'selected' : ''}>Заступника (LH 1.0)</option><option value="TZ" ${program === 'TZ' ? 'selected' : ''}>Товарознавця (LH БЕК)</option></select></div>
       <div class="pp-find">
         <div class="filter-field"><label for="pp-store">Магазин</label><select id="pp-store"><option value="">Усі магазини</option>${storeOpts}</select></div>
         <div class="filter-field"><label for="pp-q">ПІБ працівника</label><input type="text" class="search-input" id="pp-q" placeholder="Прізвище або таб. номер…"></div>
@@ -4762,7 +4890,7 @@ async function renderAuditLog() {
         <td>${escapeHtml(r.section)}</td>
         <td class="${/Немає доступу|Невдала/.test(r.action) ? 'error-text' : ''}"><b>${escapeHtml(r.action)}</b></td>
         <td>${escapeHtml(r.details || '')}</td></tr>`).join('') || '<tr><td class="muted" colspan="5">За цими фільтрами записів немає</td></tr>'}</tbody></table></div>
-    <div class="field-hint">Показано ${data.rows.length}${data.rows.length >= 500 ? ' останніх' : ''} записів. Записуються лише зміни: входи, оновлення з Feed, завантаження, резерв і потенційні, налаштування LH, доступ.</div>`;
+    <div class="field-hint">Показано ${data.rows.length}${data.rows.length >= 500 ? ' останніх' : ''} записів. Записуються лише зміни: входи, оновлення з Feed, завантаження, кадровий резерв і потенційні, налаштування LH, доступ.</div>`;
   [['au-who', 'who'], ['au-section', 'section'], ['au-days', 'days']].forEach(([id, k]) => {
     document.getElementById(id).onchange = (e) => { auditFilter[k] = e.target.value; renderAuditLog(); };
   });

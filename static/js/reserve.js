@@ -27,19 +27,23 @@ const uniqSorted = (arr) => [...new Set(arr.filter((v) => v != null && v !== '')
 let D, PEOPLE, ROOT, HOOKS;
 const TABS = ['reserve', 'lh1', 'lh2', 'lhb', 'pot'];
 // tab -> programme code (TZ — Leader Hub БЕК, target post Товарознавець)
-const TAB_PROG = { lh1: 'LH1', lh2: 'LH2', lhb: 'TZ' };
-const state = { tab: 'reserve', year: '', reg: '', store: '', pos: '', prog: '', status: '', q: '', rstat: '', rq: '', rview: '', stView: 'prog', workOnly: true, resTo: 'Заступник', apTo: 'Заступник', covTo: 'Заступник', covOpen: false, potStale: false, potWas: '', potTo: '' };
+const TAB_PROG = { lh1: 'LH1', lh2: 'LH2', lhb: 'TZ', lh3: 'LH3' };
+const state = { tab: 'reserve', year: '', reg: '', store: '', pos: '', prog: '', status: '', q: '', rstat: '', rq: '', rview: '', stView: 'prog', workOnly: true, resTo: 'Директор', apTo: 'Директор', covTo: 'Заступник', covOpen: false, potStale: false, potWas: '', potTo: '', potSrc: 'all' };
 let END = {}, START = {}; // stream dates: programme + year -> ISO date
-const PROG = { LH1: 'LH 1.0', LH2: 'LH 2.0', TZ: 'LH БЕК' };
-const PROG_FULL = { LH1: 'Leader Hub 1.0', LH2: 'Leader Hub 2.0', TZ: 'Leader Hub БЕК' };
-const PROG_TARGET = { LH1: 'Заступника', LH2: 'Директора', TZ: 'Товарознавця' };
+const PROG = { LH1: 'LH 1.0', LH2: 'LH 2.0', TZ: 'LH БЕК', LH3: 'LH 3.0' };
+const PROG_FULL = { LH1: 'Leader Hub 1.0', LH2: 'Leader Hub 2.0', TZ: 'Leader Hub БЕК', LH3: 'Leader Hub 3.0' };
+const PROG_TARGET = { LH1: 'Заступника', LH2: 'Директора', TZ: 'Товарознавця', LH3: 'Регіонального керівника' };
+// Leader Hub 3.0 is not in the HiPo contour (reserve, potentials, post cards) for now
+const IN_RESERVE = (x) => x.prog !== 'LH3';
+// «працює зараз» for retention: the company history where it is newer than the store one
+const worksNow = (p) => (p.company ? p.company.work : !!p.work);
 
 // ---------- vocab: statuses, colours, descriptions
 const C = { green: 'var(--color-green)', yellow: 'var(--color-yellow)', orange: 'var(--color-orange)', red: 'var(--color-red)', graph: 'var(--color-graphite-dark)', grey: '#b9bcc3', mid: '#8a8d95', blue: '#3b5bdb', violet: '#9c36b5', mob: '#6f8fb3' };
 const PSTAT = {
-  'Сертифікований': { c: '#12b886', cls: 'st-cert', d: 'Лише LH 2.0: пройшов сертифікацію; перед кадровим резервом може бути ще співбесіда на посаду Директора. Входить у «Завершили успішно», але не в доступний кадровий резерв.' },
-  'Кадровий резерв': { c: C.green, cls: 'st-kr', d: 'Успішно сертифікований, готовий до призначення на цільову посаду. У LH 2.0 — усі сертифіковані до результатів співбесід.' },
-  'ІПР': { c: C.yellow, cls: 'st-ipr', d: 'Завершив навчання, перед призначенням потрібен індивідуальний план розвитку. Потрапляє в потенційні, доки статус не зміниться на «Кадровий резерв».' },
+  'Сертифікований': { c: '#12b886', cls: 'st-cert', d: 'Лише LH 2.0: пройшов сертифікацію, попереду може бути співбесіда на посаду Директора. Рахується як «Завершили успішно» і автоматично потрапляє в потенційні; у кадровий резерв — коли статус у програмі зміниться на «Кадровий резерв».' },
+  'Кадровий резерв': { c: C.green, cls: 'st-kr', d: 'Успішно завершив програму і готовий до призначення на цільову посаду (LH БЕК — Товарознавець, LH 1.0 — Заступник, LH 2.0 — Директор).' },
+  'ІПР': { c: C.yellow, cls: 'st-ipr', d: 'Завершив навчання, але перед призначенням потрібен індивідуальний план розвитку. Рахується як «Завершили успішно» і автоматично потрапляє в потенційні, доки статус у програмі не зміниться на «Кадровий резерв».' },
   'Призначення': { c: C.blue, cls: 'st-app', d: 'Отримав цільову посаду під час навчання або одразу після (LH БЕК — Товарознавець, LH 1.0 — Заступник, LH 2.0 — Директор).' },
   'Не сертифікований': { c: C.grey, cls: 'st-nc', d: 'Пройшов навчання, але не пройшов сертифікацію.' },
   'Не пройшов навчання': { c: C.red, cls: 'st-fail', d: 'Відрахований під час навчання: бали за тести чи ДЗ, дедлайни, рішення регіону.' },
@@ -52,8 +56,8 @@ const PSTAT_ORDER = Object.keys(PSTAT);
 // participant's status NOW: the history (dismissed / on the target post / demoted) over the programme status
 const ASTAT = {
   'Навчається': PSTAT['Навчається'], 'Сертифікований': PSTAT['Сертифікований'], 'Кадровий резерв': PSTAT['Кадровий резерв'], 'ІПР': PSTAT['ІПР'],
-  'Призначення': { c: C.blue, cls: 'st-app', d: 'Зараз працює на цільовій посаді (LH 1.0 — Заступник або вище, LH 2.0 — Директор).' },
-  'Пониження': { c: '#9b2c2c', cls: 'st-fail', d: 'Був призначений на цільову посаду, а зараз працює нижче.' },
+  'Призначення': { c: C.blue, cls: 'st-app', d: 'Зараз працює на цільовій посаді або вище (LH БЕК — Товарознавець, LH 1.0 — Заступник, LH 2.0 — Директор), за «Історією працівника».' },
+  'Пониження': { c: '#9b2c2c', cls: 'st-fail', d: 'Уже працював Заступником чи Директором, а зараз — на нижчій посаді.' },
   'Не сертифікований': PSTAT['Не сертифікований'], 'Не пройшов навчання': PSTAT['Не пройшов навчання'], 'Відмова': PSTAT['Відмова'], 'Мобілізація': PSTAT['Мобілізація'],
   'Звільнення': { c: '#111', cls: 'st-dis', d: 'Зараз не працює в компанії (за «Історією працівника»).' },
 };
@@ -66,40 +70,42 @@ function actualStatus(x) {
 }
 // current outcome of a graduate (Кадровий резерв tab)
 const OSTAT = {
-  'Кадровий резерв': { c: C.green, cls: 'st-kr', d: 'Випускник (статус у програмі «Кадровий резерв» або «Призначення»), працює і ще не на цільовій посаді — або відмічено вручну.' },
-  'Сертифікований': { c: '#12b886', cls: 'st-cert', d: 'LH 2.0: пройшов сертифікацію, попереду може бути співбесіда на посаду Директора. У доступний резерв не входить, доки статус у програмі не зміниться на «Кадровий резерв».' },
-  'Потенційний': { c: C.yellow, cls: 'st-ipr', d: 'Статус у програмі «Сертифікований» або «ІПР» (автоматично) чи відмічено вручну. Коли статус у програмі стане «Кадровий резерв» — переходить у кадровий резерв. У доступний резерв не входить, у покриття вакансій — входить.' },
+  'Кадровий резерв': { c: C.green, cls: 'st-kr', d: 'Статус у програмі «Кадровий резерв» (або «Призначення», якщо людина зараз не на цільовій посаді), працює і ще не на цільовій посаді. Адмін може поставити цей статус вручну.' },
+  'Сертифікований': { c: '#12b886', cls: 'st-cert', d: 'Поставлено вручну. LH 2.0: пройшов сертифікацію, попереду може бути співбесіда на посаду Директора. У доступний кадровий резерв не входить.' },
+  'Потенційний': { c: C.yellow, cls: 'st-ipr', d: 'Потенційний кадровий резерв: статус у програмі «ІПР» чи «Сертифікований» (автоматично) або додано вручну на вкладці «HiPo». Переходить у кадровий резерв, коли статус у програмі стане «Кадровий резерв». У доступний кадровий резерв не входить, у покриття вакансій — входить.' },
   'Навчається': { c: '#4a7dfc', cls: 'st-app', d: 'Потік ще триває.' },
-  'Призначення Товарознавець': { c: C.blue, cls: 'st-app', d: 'Потенційний на Товарознавця вже працює Товарознавцем або вище.' },
+  'Призначення Товарознавець': { c: C.blue, cls: 'st-app', d: 'Зараз працює Товарознавцем або вище (ціль LH БЕК досягнута).' },
   'Призначення Заступник': { c: C.blue, cls: 'st-app', d: 'Зараз працює на посаді Заступника з ТП або з ІТ-сервісів.' },
   'Призначення Директор': { c: C.violet, cls: 'st-dir', d: 'Зараз працює на посаді Директора.' },
-  'Пониження': { c: C.red, cls: 'st-fail', d: 'Отримав посаду Заступника/Директора, а зараз працює на нижчій посаді. До резерву не входить.' },
-  'Не в резерві': { c: C.grey, cls: 'st-nc', d: 'Не завершив програму успішно (не пройшов, не сертифікований, відмова, мобілізація) — або відмічено вручну.' },
+  'Пониження': { c: C.red, cls: 'st-fail', d: 'Уже працював Заступником чи Директором, а зараз — на нижчій посаді. У резерв не входить, хіба що адмін поставить статус вручну (⭐).' },
+  'Не в резерві': { c: C.grey, cls: 'st-nc', d: 'Не завершив програму успішно (не пройшов навчання, не сертифікований, відмова, мобілізація) або адмін поставив цей статус вручну.' },
   'Звільнення': { c: '#111', cls: 'st-dis', d: 'За «Історією працівника» зараз не працює в компанії.' },
-  'Інша програма': { c: C.mid, cls: 'st-ref', d: 'Людина пізніше брала участь в іншій програмі / потоці — статус рахується за останньою.' },
-  'Немає в історії': { c: C.grey, cls: 'st-nc', d: 'Учасника не знайдено в «Історії працівника» (немає таб. номера, а ПІБ не збігся однозначно).' },
+  'Інша програма': { c: C.mid, cls: 'st-ref', d: 'Людина пізніше брала участь в іншій програмі чи потоці — статус рахується за останньою участю.' },
+  'Немає в історії': { c: C.grey, cls: 'st-nc', d: 'Учасника не знайдено в «Історії працівника»: немає таб. номера, а ПІБ не збігся однозначно.' },
 };
 const OSTAT_ORDER = Object.keys(OSTAT);
 const MET = {
   cert: ['Успішність сертифікації (Certification Success Rate)', '(Сертифікований + Кадровий резерв + ІПР + Призначення) / Пройшли 1 етап', 'Яка частка тих, хто дійшов до сертифікації, завершила програму успішно.'],
   prog: ['Успішність програми (Program Success Rate)', '(Сертифікований + Кадровий резерв + ІПР + Призначення) / Учасники, що пройшли відбір', 'Яка частка всіх учасників завершила програму успішно.'],
-  conv: ['Конверсія в цільову посаду (Talent Pool Conversion)', 'Призначені на цільову посаду / Успішно завершили', 'Цільова посада: LH БЕК — Товарознавець або вище, LH 1.0 — Заступник або вище, LH 2.0 — Директор. Статус «Призначення» + призначення за «Історією працівника» від дати старту потоку.'],
-  ret: ['Утримання випускників (Post-Program Retention)', 'Працюють зараз / Успішно завершили', '«Працює» — за «Історією працівника» з BI (пошук за таб. номером, без нього — за повним збігом ПІБ).'],
-  bench: ['Покриття магазинів резервом (Bench Coverage)', 'Магазини, де є ≥1 людина в доступному резерві / Усі магазини довідника «Магазини»', 'Доступний резерв — статус резерву «Кадровий резерв» (випускники зі статусом «Кадровий резерв», які працюють і ще не на цільовій посаді, з урахуванням ручних змін на «Статуси резерву»). Магазин — поточний.'],
-  avail: ['Доступний кадровий резерв (Available Talent Pool)', 'Статус резерву «Кадровий резерв»: працюють і ще не на цільовій посаді', 'Випускники зі статусом «Кадровий резерв» + ручні зміни на «Статуси резерву». Сертифіковані та ІПР — у потенційних; понижені й потенційні не входять.'],
-  ihr: ['Внутрішній потенціал (Internal Hire Rate)', '(Внутрішні призначення + Leader Hub) / Усі призначення на посаду', 'Частка посад, закритих власними співробітниками. Leader Hub — випускники програми (LH 1.0 для Заступника, LH 2.0 для Директора), призначені від старту свого потоку.'],
-  lhs: ['Частка з кадрового резерву (Internal Successor Rate)', 'Призначення випускників Leader Hub / Усі призначення на посаду', 'Яку частку призначень закрила програма кадрового резерву.'],
+  conv: ['Конверсія в цільову посаду (Talent Pool Conversion)', 'Призначені на цільову посаду / Успішно завершили', 'Цільова посада: LH БЕК — Товарознавець або вище, LH 1.0 — Заступник або вище, LH 2.0 — Директор. Рахуються статус «Призначення» і призначення за «Історією працівника» від дати старту потоку.'],
+  ret: ['Утримання випускників (Post-Program Retention)', 'Працюють зараз / Успішно завершили', '«Працює» — за «Історією працівника» з BI (магазини), а якщо «Історія працівника (компанія)» новіша — за нею: перехід в офіс чи на регіональну посаду рахується як «працює», мобілізовані — ні. Пошук за таб. номером, а без нього — за ПІБ.'],
+  bench: ['Покриття магазинів резервом (Bench Coverage)', 'Магазини, де працює ≥1 людина з резерву / Усі магазини довідника «Магазини»', 'Резерв — кадровий резерв і потенційні (перемикач показує обидва разом або кожен окремо). Магазин — поточне місце роботи.'],
+  avail: ['Доступний кадровий резерв (Available Talent Pool)', 'Статус резерву «Кадровий резерв», працює зараз і ще не на цільовій посаді', 'Випускники зі статусом у програмі «Кадровий резерв» і ті, кому адмін поставив цей статус вручну. Потенційні (ІПР, Сертифіковані, додані вручну) і понижені сюди не входять.'],
+  ihr: ['Внутрішній потенціал (Internal Hire Rate)', '(Внутрішні призначення + Leader Hub) / Усі призначення на посаду', 'Частка посад, закритих власними співробітниками. Leader Hub — випускники програми (LH БЕК для Товарознавця, LH 1.0 для Заступника, LH 2.0 для Директора), призначені після старту свого потоку.'],
+  lhs: ['Частка Leader Hub (Internal Successor Rate)', 'Призначення випускників Leader Hub / Усі призначення на посаду', 'Яку частку призначень закрили випускники програми.'],
   p1: ['Пройшли 1 етап', 'Учасники − «Не пройшов навчання»', 'У потоці 2024 — за колонкою «Статус 1 етап» (без відмов і мобілізації на 1 етапі).'],
-  potsince: ['У потенційних з', 'ІПР / Сертифікований — від дати завершення потоку; відмічені вручну — від дати відмітки або останнього «✓ Залишити»', 'Понад рік — рядок жовтий: треба вирішити, чи людина досі потенційна.'],
-  turnover: ['Покриття вакансій кадровим резервом', '(Доступний резерв + потенційні на посаду) / Вакансії, що відкрились на посаді за останні 12 місяців', 'Потенційні — відмічені вручну на вкладці «Потенційні», які працюють зараз. Вакансія відкривається, коли Товарознавець, Заступник чи Директор звільняється, отримує пониження (зокрема кінець тимчасового переведення) або підвищення (Товарознавець → Заступник, Заступник → Директор). Ротація на ту саму посаду в інший магазин не рахується. 100% — резервом можна закрити всі вакансії року. Це не плинність у розумінні BI (там лише звільнення).'],
-  nograd: ['Призначені без успішного завершення', 'Учасники зі статусом «Не сертифікований», «Не пройшов навчання», «Відмова» тощо, призначені на цільову посаду після старту потоку / Усі такі учасники', 'Не входять у конверсію й «Частку з кадрового резерву» — це призначення повз резерв. Варто розібратися з регіоном, чому так.'],
-  speed: ['Швидкість виходу на посаду (Time to Appointment)', 'Медіана днів від старту потоку до першого призначення на цільову посаду — серед призначених протягом 12 місяців від старту', 'Цільова посада: LH 1.0 — Заступник або вище, LH 2.0 — Директор (за «Історією працівника»). Пізніші призначення в медіану не входять — так старі потоки не «пливуть» і їх можна порівнювати з новими.'],
+  potsince: ['У потенційних з', 'ІПР / Сертифікований — від дати завершення потоку; додані вручну — від дати додавання або останнього «✓ Залишити»', 'Понад рік — ⚠️ біля прізвища: треба вирішити, чи людина досі потенційна.'],
+  turnover: ['Покриття вакансій HiPo', '(Кадровий резерв + потенційні на посаду) / Вакансії на цій посаді на рік (середнє за останні 2 роки, як у «Потребі на рік»)', 'HiPo — кадровий резерв і потенційні, які працюють зараз; потенційні — автоматично (ІПР, Сертифіковані) і додані вручну. Вакансія відкривається, коли Директор, Заступник чи Товарознавець звільняється, переходить на нижчу посаду (зокрема після тимчасового переведення), на вищу або йде з магазинів в офіс чи регіон (історія магазинів обривається; причину видно з «Історії працівника (компанія)»). Переведення на ту саму посаду в інший магазин не рахується. Регіон — магазину, де відкрилась вакансія. 100% — людей у резерві вистачить на всі вакансії за рік. Це не плинність у розумінні BI (там лише звільнення).'],
+  nograd: ['Призначені без успішного завершення', 'Учасники зі статусом «Не сертифікований», «Не пройшов навчання», «Відмова» тощо, призначені на цільову посаду після старту потоку / Усі такі учасники', 'Не входять у конверсію й частку Leader Hub — це призначення повз резерв. Варто розібратися з регіоном, чому так.'],
+  speed: ['Швидкість виходу на посаду (Time to Appointment)', 'Медіана днів від старту потоку до першого призначення на цільову посаду — серед призначених протягом 12 місяців від старту', 'Цільова посада: LH БЕК — Товарознавець або вище, LH 1.0 — Заступник або вище, LH 2.0 — Директор (за «Історією працівника»). Пізніші призначення в медіану не входять — так старі потоки не «пливуть» і їх можна порівнювати з новими.'],
   speed6: ['Призначені протягом 6 місяців (Appointed within 6 months)', 'Випускники, призначені на цільову посаду протягом 6 місяців від старту потоку / Усі випускники', 'Не рахуються ті, хто був на цільовій посаді ще до старту. Для потоку, який стартував менше ніж 6 місяців тому, показник ще не остаточний (позначено *).'],
-  donor: ['Донор призначень', 'Внутрішні призначення на посаду вище, згруповані за магазином/регіоном до призначення', 'Для першого призначення Заступником — стартовий магазин, для подальшого призначення Директором — магазин, з якого людина переходить.'],
+  donor: ['Донор призначень', 'Внутрішні призначення на посаду вище, згруповані за магазином і регіоном до призначення', 'Магазин і регіон, де людина працювала безпосередньо перед призначенням. ⭐ — топ-3 за кількістю призначень.'],
 };
 const metTip = (k) => () => { const m = MET[k]; return [el('b', { text: m[0] }), el('div', { class: 'tip-f', text: m[1] }), el('div', { text: m[2] })]; };
-const statusTip = (dict, s, extra) => () => [el('b', { text: s }), el('div', { text: dict[s] ? dict[s].d : '' }), extra ? el('div', { class: 'tip-f', text: extra }) : null];
-const pill = (dict, s, extra) => el('span', { class: 'pill ' + (dict[s] ? dict[s].cls : 'st-nc'), text: s, tip: statusTip(dict, s, extra) });
+// the reserve status «Потенційний» (a stored value) is shown in full
+const stLabel = (s) => (s === 'Потенційний' ? 'Потенційний кадровий резерв' : s);
+const statusTip = (dict, s, extra) => () => [el('b', { text: stLabel(s) }), el('div', { text: dict[s] ? dict[s].d : '' }), extra ? el('div', { class: 'tip-f', text: extra }) : null];
+const pill = (dict, s, extra) => el('span', { class: 'pill ' + (dict[s] ? dict[s].cls : 'st-nc'), text: stLabel(s), tip: statusTip(dict, s, extra) });
 
 // ---------- hover card
 const tipBox = () => $('#tip');
@@ -154,7 +160,7 @@ function makeTable(container, cols, rows, opts = {}) {
   let foot = null;
   if (opts.total && rs.length > 1) { const t = opts.total(rs); foot = el('tfoot', {}, el('tr', {}, cols.map((c) => el('td', { class: c.num ? 'num' : null }, t[c.key] ?? '')))); }
   if (!rs.length) tb.append(el('tr', {}, el('td', { colspan: cols.length, class: 'empty', text: 'Немає даних за вибраними фільтрами' })));
-  container.append(el('div', { class: 'table-count', text: `Рядків: ${rs.length}` }),
+  container.append( // no «Рядків: N» — not useful here
     el('div', { class: 'table-scroll' + (opts.tall ? ' tall' : '') }, el('table', { class: 'data-table' + (opts.cls ? ' ' + opts.cls : '') }, el('thead', {}, head), tb, foot)));
 }
 const T = (key, label, text, extra = {}) => Object.assign({ key, label, text: (r) => { const v = text(r); return v == null ? '' : String(v); } }, extra);
@@ -170,8 +176,17 @@ const rateCell = (v) => el('span', { class: 'cell ' + cellCls(v), text: fmtPct(v
 // a filter in the site's one format: small uppercase label above a rounded field
 const ff = (label, control, cls) => el('div', { class: 'filter-field' + (cls ? ' ' + cls : '') }, el('label', { text: label }), control);
 const seg = (opts, cur, set) => el('div', { class: 'tabs small', role: 'group' }, opts.map(([v, l]) => el('button', { class: 'tab-btn' + (cur === v ? ' active' : ''), 'aria-pressed': String(cur === v), text: l, onclick: () => { set(v); render(); } })));
-const legend = (dict, keys) => el('div', { class: 'legend' }, keys.map((k) => el('span', { tip: statusTip(dict, k) }, el('i', { style: `background:${dict[k].c}` }), k)));
-const card = (id, title, hint, ...kids) => el('div', { class: 'card', id }, el('h3', {}, ...[].concat(title)), hint ? el('p', { class: 'field-hint', text: hint }) : null, ...kids);
+const legend = (dict, keys) => el('div', { class: 'legend' }, keys.map((k) => el('span', { tip: statusTip(dict, k) }, el('i', { style: `background:${dict[k].c}` }), stLabel(k))));
+// «Кадровий резерв» and HiPo blocks: no description under the title (the title's tooltip explains)
+const NO_HINT = new Set(['turnover', 'available', 'internal', 'bench', 'donors', 'pot-list', 'pot-regions', 'gone']);
+const card = (id, title, hint, ...kids) => el('div', { class: 'card', id }, el('h3', {}, ...[].concat(title)), hint && !NO_HINT.has(id) ? el('p', { class: 'field-hint', text: hint }) : null, ...kids);
+// the same, collapsed until opened; stays open across re-renders (state[openKey])
+const foldCard = (id, openKey, title, hint, ...kids) => {
+  const det = el('details', { class: 'card', id }, el('summary', {}, ...[].concat(title)), hint && !NO_HINT.has(id) ? el('p', { class: 'field-hint', text: hint }) : null, ...kids);
+  if (state[openKey]) det.open = true;
+  det.addEventListener('toggle', () => { state[openKey] = det.open; });
+  return det;
+};
 
 // horizontal stacked bars: rows [{label, segs:{key:[names]} }]
 function stackBars(rows, dict, keys, opts = {}) {
@@ -247,10 +262,10 @@ function donut(parts, center, sub) {
 
 // ---------- domain helpers
 const person = (pid) => PEOPLE[pid];
-const tgtRank = (prog) => (prog === 'TZ' ? 2 : prog === 'LH1' ? 3 : 4);
+const tgtRank = (prog) => (prog === 'TZ' ? 2 : prog === 'LH1' ? 3 : prog === 'LH3' ? 5 : 4);
 // reserve status of a person: computed from the employee history + the
 // status in their LAST programme (latest stream; LH 2.0 before LH 1.0 in the
-// same year) — can be overridden by hand on «Статуси резерву», except
+// same year) — can be overridden by hand (admins, «Статус вручну» on HiPo), except
 // dismissal / appointment (history wins)
 const RKEY = (pid, prog) => `${pid}|${prog}`;
 const HISTORY_WINS = new Set(['Звільнення', 'Призначення Товарознавець', 'Призначення Заступник', 'Призначення Директор']);
@@ -261,9 +276,7 @@ function autoReserve(pid, prog, last) {
   if (p.work === null) return 'Немає в історії';
   if (!p.work) return 'Звільнення';
   const rk = p.cur_rank || 0;
-  if (rk >= 4) return 'Призначення Директор';
-  if (rk >= 3 && rk >= tgtRank(prog)) return 'Призначення Заступник';
-  if (rk >= tgtRank(prog)) return 'Призначення Товарознавець';
+  if (rk >= tgtRank(prog)) return rk >= 4 ? 'Призначення Директор' : rk >= 3 ? 'Призначення Заступник' : 'Призначення Товарознавець';
   if (p.demoted) return 'Пониження';
   // not ready yet (LH 2.0 interview ahead / development plan): potential reserve
   // until the programme status becomes «Кадровий резерв»
@@ -276,7 +289,7 @@ let RES = null; // pid -> entry
 function resEntries() {
   if (RES) return RES;
   RES = new Map();
-  D.parts.forEach((x) => { if (!RES.has(x.pid)) RES.set(x.pid, { pid: x.pid, rows: [] }); RES.get(x.pid).rows.push(x); });
+  D.parts.filter(IN_RESERVE).forEach((x) => { if (!RES.has(x.pid)) RES.set(x.pid, { pid: x.pid, rows: [] }); RES.get(x.pid).rows.push(x); });
   // marked by hand outside the programmes (latest mark wins)
   Object.entries(D.rstatus || {}).sort((a, b) => a[1].at.localeCompare(b[1].at)).forEach(([k]) => {
     const [pid, prog] = k.split('|');
@@ -306,6 +319,9 @@ function potSince(e) {
 }
 const POT_STALE_DAYS = 365;
 const potStale = (e) => { const d = potSince(e); return !!d && daysBetween(d, D.today) > POT_STALE_DAYS; };
+// ⚠️ after the name instead of a yellow row
+const STALE_TEXT = 'Понад 12 місяців у потенційних (після завершення програми або від відмітки) і досі не призначений на посаду вище';
+const staleMark = (e) => (potStale(e) ? el('span', { class: 'stale-ico', text: ' ⚠️', title: STALE_TEXT }) : null);
 // status counts only for the person's last programme row (no double counting
 // across programmes / streams)
 function resStatus(x) {
@@ -321,7 +337,7 @@ function outcome(x) { return resStatus(x); }
 function availKind(x) { // 'КР' | null — available reserve toward the programme target
   return person(x.pid).work && resStatus(x) === 'Кадровий резерв' ? 'КР' : null;
 }
-const grads = () => D.parts.filter((x) => x.grad);
+const grads = () => D.parts.filter((x) => x.grad && IN_RESERVE(x));
 const curReg = (x) => { const p = person(x.pid); return p.work ? p.cur_reg : x.reg; };
 const curStore = (x) => { const p = person(x.pid); return p.work ? p.cur_store : x.store; };
 const qOk = (name) => !state.q || name.toLowerCase().includes(state.q.toLowerCase());
@@ -329,29 +345,50 @@ const qOk = (name) => !state.q || name.toLowerCase().includes(state.q.toLowerCas
 function personTip(x) {
   return () => {
     const p = person(x.pid); const all = D.parts.filter((y) => y.pid === x.pid);
+    // старт → зараз as a small table: post / store / region (the status is in the row already)
+    const now = (v) => (p.work ? v || '—' : p.work === false ? 'не працює' : 'невідомо');
+    const line = (label, from, to) => [el('span', { class: 'muted', text: label }), el('span', { text: `${from || '—'} → ${to}` })];
     return [el('b', { text: p.name }),
-      el('div', { class: 'muted', text: p.work === null ? 'Немає в «Історії працівника»' : p.work ? `${p.cur_pos} · ${p.cur_store}` : 'Не працює в компанії' }),
+      p.work === null ? el('div', { class: 'muted', text: 'Немає в «Історії працівника»' }) : null,
       ...all.map((y) => el('div', { class: 'tip-prog' }, el('span', { text: `${PROG[y.prog]} · ${y.year}: ${y.status}` }),
-        el('div', { class: 'tip-f', text: `Тест: ${y.test != null ? fmtPct(y.test / 100) : '—'} · ДЗ: ${y.dz || '—'}` }))),
-      el('div', { class: 'muted', text: `Старт → зараз: ${x.pos_in || '—'}, ${x.store || '—'} → ${p.work ? `${p.cur_pos || '—'}, ${p.cur_store || '—'}` : p.work === false ? 'не працює' : 'невідомо'}` }),
+        y.test != null || y.dz ? el('div', { class: 'tip-f', text: [y.test != null ? `Тест: ${fmtPct(y.test / 100)}` : '', y.dz ? `ДЗ: ${y.dz}` : ''].filter(Boolean).join(' · ') }) : null)),
+      el('div', { class: 'tip-grid' },
+        ...line('Посада', x.pos_in, now(p.cur_pos)), ...line('Магазин', x.store, now(p.cur_store)), ...line('Регіон', x.reg, now(p.cur_reg))),
       el('div', { class: 'muted', text: 'Натисніть, щоб відкрити історію' })];
   };
 }
 const nameCell = (x) => el('span', { class: 'link', text: person(x.pid).name, tip: personTip(x) });
 
 // ---------- person card
+const tabsOf = (p) => (p.tabs ? p.tabs.join(' → ') : p.tab || '—'); // a rehired person has several
+
+function fmtTenure(days) { // «2 р. 4 міс.», «5 міс.», «менше місяця»
+  const months = Math.floor(days / 30.44); const y = Math.floor(months / 12); const m = months % 12;
+  if (!y && !m) return 'менше місяця';
+  return [y ? `${y} р.` : '', m ? `${m} міс.` : ''].filter(Boolean).join(' ');
+}
+
 function openPerson(pid) {
   const p = PEOPLE[pid]; if (!p) return;
   const parts = D.parts.filter((x) => x.pid === pid).sort((a, b) => a.year - b.year);
   const ev = [];
-  if (p.hire) ev.push({ d: p.hire, icon: '🟢', t: 'Дата прийому (остання, за «Історією працівника»)' });
+  if (p.company) ev.push({ d: p.company.d, icon: '🏢', t: p.company.mobilized ? 'Мобілізований' : p.company.work ? `${p.company.pos}${p.company.place ? `, ${p.company.place}` : ''}` : 'Звільнення', s: 'За «Історією працівника (компанія)»' });
+  // each employment: hire and dismissal; a rehire comes with a new tab number
+  const many = (p.periods || []).length > 1;
+  (p.periods || []).forEach((q, i) => {
+    ev.push({ d: q.hire, icon: '🟢', t: i ? 'Повторний прийом' : 'Дата прийому',
+      s: many ? [`Таб. ${q.tab}`, q.pos_in, q.store_in].filter(Boolean).join(' · ') + (i ? ' · за збігом ПІБ' : '') : '' });
+    if (q.fired) ev.push({ d: q.fired, icon: '🔴', t: 'Дата звільнення', s: [q.pos, q.store].filter(Boolean).join(', ') });
+  });
   (p.ev || []).forEach((e) => {
     if (e.mv === 'up') ev.push({ d: e.d, icon: '⬆️', t: `${e.frm} → ${e.to}`, s: [e.store_fr, e.store_to].filter(Boolean).join(' → ') });
     else if (e.mv === 'down') ev.push({ d: e.d, icon: '⬇️', t: `Пониження: ${e.frm} → ${e.to}`, s: [e.store_fr, e.store_to].filter(Boolean).join(' → ') });
     else if (e.mv === 'ext') ev.push({ d: e.d, icon: '🔁', t: `Прийом на посаду ${e.to}`, s: e.store_to || '' });
   });
   parts.forEach((x) => ev.push({ d: END[x.prog + x.year] || `${x.year}-12-31`, icon: '🎓', prog: true, t: `${PROG_FULL[x.prog]} · потік ${x.year}: ${x.status}`,
-    s: `Тест: ${x.test != null ? fmtPct(x.test / 100) : '—'} · ДЗ: ${x.dz || '—'} · старт: ${x.pos_in || '—'}, ${x.store || '—'}` }));
+    // only what there is: no «Тест: — · ДЗ: —» for programmes without tests
+    s: [x.test != null ? `Тест: ${fmtPct(x.test / 100)}` : '', x.dz ? `ДЗ: ${x.dz}` : '',
+      x.pos_in || x.store ? `старт: ${[x.pos_in, x.store].filter(Boolean).join(', ')}` : ''].filter(Boolean).join(' · ') }));
   if (p.work && p.demoted) ev.push({ d: '9999', icon: '⬇️', t: `Зараз: ${p.cur_pos} — нижче за отриману раніше посаду`, s: '' });
   ev.sort((a, b) => a.d.localeCompare(b.d));
   const root = $('#modal-root');
@@ -361,12 +398,16 @@ function openPerson(pid) {
   const modal = el('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': p.name },
     el('button', { class: 'modal-close', 'aria-label': 'Закрити', text: '✕', onclick: close }),
     el('h2', { text: '👤 ' + p.name }),
-    el('p', { class: 'modal-subtitle', text: `Таб. ${p.tab || '—'} · ` + (p.work === null ? 'немає в «Історії працівника»' : p.work ? `${p.cur_pos}, ${p.cur_store} (${p.cur_reg || '—'})` : 'Не працює в компанії') + (p.matchedBy === 'name' ? ' · знайдено за ПІБ' : p.matchedBy === 'name~' ? ' · знайдено за схожим ПІБ' : '') }),
-    el('div', { class: 'chips' }, p.work === null ? el('span', { class: 'pill st-nc', text: '❔ Немає в історії' }) : p.work ? el('span', { class: 'pill st-kr', text: '✅ Працює' }) : el('span', { class: 'pill st-dis', text: '❌ Не працює' })),
+    el('p', { class: 'modal-subtitle', text: `Таб. ${tabsOf(p)} · ` + (p.work === null ? 'немає в «Історії працівника»' : p.work ? `${p.cur_pos}, ${p.cur_store} (${p.cur_reg || '—'})` : `остання посада: ${p.last_pos || '—'}, ${p.last_store || '—'}`) + (p.matchedBy === 'name' ? ' · знайдено за ПІБ' : p.matchedBy === 'name~' ? ' · знайдено за схожим ПІБ' : '') }),
+    el('div', { class: 'chips' }, p.company ? (p.company.work ? el('span', { class: 'pill st-kr', text: '✅ Працює', title: `За історією компанії з ${fmtDate(p.company.d)}` })
+      : p.company.mobilized ? el('span', { class: 'pill st-nc', text: '🪖 Мобілізований', title: `За історією компанії з ${fmtDate(p.company.d)}` })
+        : el('span', { class: 'pill st-dis', text: '❌ Не працює', title: `За історією компанії з ${fmtDate(p.company.d)}` }))
+      : p.work === null ? el('span', { class: 'pill st-nc', text: '❔ Немає в історії' }) : p.work ? el('span', { class: 'pill st-kr', text: '✅ Працює' }) : el('span', { class: 'pill st-dis', text: '❌ Не працює' }),
+      p.tenure_days ? el('span', { class: 'pill st-nc', title: p.spells > 1 ? `Сума ${p.spells} періодів роботи в компанії` : 'Від дати прийому' + (p.work ? ' до сьогодні' : ' до звільнення'),
+        text: `⏳ Стаж у компанії: ${fmtTenure(p.tenure_days)}` + (p.spells > 1 ? ` (${p.spells} періоди)` : '') }) : null),
     el('h3', { class: 'mt', text: '🗂 Історія' }),
     el('ol', { class: 'timeline' }, ev.map((e) => el('li', {}, el('span', { class: 'tl-ico', text: e.icon }),
-      el('div', {}, el('div', { class: 'tl-date', text: e.prog ? 'Програма розвитку · завершення ' + fmtDate(e.d) : e.d === '9999' ? 'Зараз' : fmtDate(e.d) }), el('div', { class: 'tl-text', text: e.t }), e.s ? el('div', { class: 'tl-sub', text: e.s }) : null)))),
-    el('p', { class: 'footnote', text: 'Події — з «Історії працівника» (BI): призначення на посаду вище та пониження.' }));
+      el('div', {}, el('div', { class: 'tl-date', text: e.prog ? 'Програма розвитку · завершення ' + fmtDate(e.d) : e.d === '9999' ? 'Зараз' : fmtDate(e.d) }), el('div', { class: 'tl-text', text: e.t }), e.s ? el('div', { class: 'tl-sub', text: e.s }) : null)))));
   root.replaceChildren(el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target === e.currentTarget) close(); } }, modal));
   modal.querySelector('.modal-close').focus();
 }
@@ -389,31 +430,26 @@ function renderReserve(root) {
   const avail = (prog) => base.filter((x) => x.prog === prog && x.av);
   const a0 = avail('TZ'), a1 = avail('LH1'), a2 = avail('LH2');
   const AV_BY = { 'Товарознавець': a0, 'Заступник': a1, 'Директор': a2 };
-  const gb = base.filter((x) => !x.extra);
-  const hit = gb.filter((x) => x.appointed), work = gb.filter((x) => person(x.pid).work);
   // one column per post: need on top, what is available below; then conversion / retention
   const fc = forecastRows(base);
   const NEED = { 'Товарознавець': 'товарознавцях', 'Заступник': 'заступниках', 'Директор': 'директорах' };
-  const avTile = (grp) => {
-    const p = potRows(GRP_PROG[grp]);
-    const a = AV_BY[grp];
-    // two halves: reserve | potentials, each opens its own list
-    const half = (v, label, tipKey, fn, badge) => el('button', { type: 'button', class: 'kpi-half', onclick: fn },
-      el('div', { class: 'kpi-value', text: String(v) }), el('div', { class: 'kpi-label' + (tipKey ? ' has-tip' : ''), text: label, tip: tipKey ? metTip(tipKey) : null }), badge);
-    return el('div', { class: 'kpi-tile kpi-split' },
-      el('div', { class: 'kpi-split-title', text: `${{ 'Товарознавець': '🟠', 'Заступник': '🟢', 'Директор': '🟣' }[grp]} Доступно на ${GRP_TO[grp]}` }),
-      el('div', { class: 'kpi-halves' },
-        half(a.length, 'Кадровий резерв', 'avail', () => openAvailable(grp, a), goneBadge(GRP_PROG[grp], GRP_TO[grp], 'res')),
-        half(p.length, 'Потенційні', null, () => openPotAvailable(p, grp), goneBadge(GRP_PROG[grp], GRP_TO[grp], 'pot'))),
-      el('div', { class: 'kpi-sub', text: 'працюють зараз · натисніть для переліку' }));
+  // one white card per post: the post on top, then «Доступно зараз» (vacancies per year
+  // are in «Покриття вакансій HiPo» below)
+  const DOT = { 'Товарознавець': '🟠', 'Заступник': '🟢', 'Директор': '🟣' };
+  const val = (v, label, tipKey, fn, badge, cls) => el(fn ? 'button' : 'div', { type: fn ? 'button' : null, class: 'rt-cell' + (fn ? ' rt-click' : ''), onclick: fn || null },
+    el('div', { class: 'rt-val ' + (cls || (Number(v) === 0 ? 'v-red' : '')), text: String(v) }), // nobody — red
+    el('div', { class: 'rt-lab' + (tipKey ? ' has-tip' : ''), text: label, tip: tipKey ? metTip(tipKey) : null }), badge || null);
+  const resCard = (r) => {
+    const grp = r.grp, p = potRows(GRP_PROG[grp]), a = AV_BY[grp];
+    const avail = el('div', { class: 'rt-tile', title: 'Працюють зараз · натисніть на число, щоб побачити перелік' },
+      el('div', { class: 'rt-head', text: '👥 Доступно зараз' }),
+      el('div', { class: 'rt-vals two' },
+        val(a.length, 'Кадровий резерв', 'avail', () => openAvailable(grp, a), goneBadge(GRP_PROG[grp], GRP_TO[grp], 'res')),
+        val(p.length, 'Потенційні', null, () => openPotAvailable(p, grp), goneBadge(GRP_PROG[grp], GRP_TO[grp], 'pot'))));
+    return el('div', { class: 'res-group' }, el('div', { class: 'res-group-title', text: `${DOT[grp]} ${grp}` }), avail);
   };
-  const col = (...t) => el('div', { class: 'kpi-col' }, ...t);
-  root.append(el('div', { class: 'kpi-grid k4 kpi-cols' },
-    ...fc.map((r) => col(
-      clickTile(tile(String(Math.round(r.vac)), `📈 Потреба в ${NEED[r.grp]} на рік`, `ціль ${fmtPct(r.share).replace(',0%', '%')} з внутрішніх призначень · натисніть для розрахунку`), () => openForecast(base, r.grp)),
-      avTile(r.grp))),
-    col(clickTile(tile(fmtPct(ratio(hit.length, gb.length)), '🚀 Конверсія в цільову посаду', `${hit.length} з ${gb.length} випускників · натисніть для переліку`, rateCls(ratio(hit.length, gb.length)), 'conv'), () => openAppointed(hit)),
-      clickTile(tile(fmtPct(ratio(work.length, gb.length)), '🤝 Утримання випускників', `${work.length} з ${gb.length} працюють зараз · натисніть, щоб побачити звільнених`, rateCls(ratio(work.length, gb.length)), 'ret'), () => openDismissed(gb.filter((x) => !person(x.pid).work))))));
+  root.append(el('div', { class: 'pot-groups' },
+    ...['Директор', 'Заступник', 'Товарознавець'].map((g) => fc.find((r) => r.grp === g)).filter(Boolean).map(resCard)));
 
   // available reserve by region + internal appointments
   root.append(renderTurnover(base));
@@ -430,8 +466,8 @@ function renderReserve(root) {
     .sort((a, b) => (b.segs['Кадровий резерв'].length + b.segs['Потенційні'].length) - (a.segs['Кадровий резерв'].length + a.segs['Потенційні'].length)
       || b.segs['Кадровий резерв'].length - a.segs['Кадровий резерв'].length), AV, Object.keys(AV));
   grid.append(card('available', ['🧩 ', el('span', { class: 'has-tip', text: 'Доступний кадровий резерв', tip: metTip('avail') })],
-    `Хто працює зараз і готовий до посади ${GRP_TO[state.resTo]} (${PROG[GRP_PROG[state.resTo]]}) — кадровий резерв, і потенційні на цю посаду (ІПР / Сертифіковані та відмічені вручну). ${byReg ? 'По регіонах' : 'По магазинах регіону'}, за поточним місцем роботи. Наведіть на смугу, щоб побачити ПІБ.`,
-    el('div', { class: 'seg-row' }, seg([['Товарознавець', 'Товарознавець'], ['Заступник', 'Заступник'], ['Директор', 'Директор']], state.resTo, (v) => state.resTo = v)),
+    `Хто працює зараз і готовий до посади ${GRP_TO[state.resTo]} (${PROG[GRP_PROG[state.resTo]]}) — кадровий резерв і потенційні на цю посаду (ІПР, Сертифіковані та додані вручну). ${byReg ? 'По регіонах' : 'По магазинах регіону'}, за поточним місцем роботи. Наведіть на смугу, щоб побачити ПІБ.`,
+    el('div', { class: 'seg-row' }, seg([['Директор', 'Директор'], ['Заступник', 'Заступник'], ['Товарознавець', 'Товарознавець']], state.resTo, (v) => state.resTo = v)),
     el('div', { class: 'legend' }, Object.keys(AV).map((k) => el('span', {}, el('i', { style: `background:${AV[k].c}` }), k))), avChart));
   grid.append(renderInternal());
   root.append(grid);
@@ -439,8 +475,6 @@ function renderReserve(root) {
 
   root.append(renderBench(base));
   root.append(...renderDonors());
-  root.append(renderStatusTable(statusEntries()));
-  root.append(renderGoneBlock());
 }
 
 // coverage table rows (region / store level): reserve + potentials vs vacancies on one post
@@ -456,14 +490,14 @@ function potRows(prog) {
 function coverageRow(k, lv, people, grp) {
   const prog = GRP_PROG[grp];
   const a = people.filter((x) => x.prog === prog && x.av === 'КР').length, p = people.filter((x) => x.prog === prog && x.pot).length;
-  return { k, a, p, o: lv.filter((l) => l.grp === grp).length };
+  return { k, a, p, o: perYear(lv.filter((l) => l.grp === grp).length) };
 }
 function coverageCols(label, grp) {
   return [
     T('k', label, (r) => r.k || '—'),
     T('a', 'Резерв', (r) => r.a, { num: true, sortv: (r) => r.a }),
     T('p', 'Потенційні', (r) => r.p, { num: true, sortv: (r) => r.p }),
-    T('o', 'Вакансій', (r) => r.o, { num: true, sortv: (r) => r.o }),
+    T('o', 'Вакансій на рік', (r) => fmtVac(r.o), { num: true, sortv: (r) => r.o }),
     T('c', 'Покриття', (r) => fmtPct(ratio(r.a + r.p, r.o)), { num: true, sortv: (r) => ratio(r.a + r.p, r.o), cell: (r) => rateCell(ratio(r.a + r.p, r.o)), tip: 'turnover' }),
   ].filter(Boolean);
 }
@@ -475,7 +509,7 @@ function openRegionStores(reg, lv, people, grp) {
   const box = el('div');
   makeTable(box, coverageCols('Магазин', grp), stores.map((st) => coverageRow(st, lv.filter((l) => l.s === st), people.filter((x) => x.fStore === st), grp)),
     { sort: 'c', dir: 1, tall: true, onRow: (row) => openStoreReserve(reg, row.k, mine.filter((x) => x.fStore === row.k), lv.filter((l) => l.s === row.k && l.grp === grp), grp) });
-  openModal(`📉 ${reg}: покриття вакансій ${grp === 'Товарознавець' ? 'Товарознавця' : grp === 'Заступник' ? 'Заступника' : 'Директора'} по магазинах`, 'Вакансії за останні 12 місяців — за магазином, де відкрилась вакансія; резерв і потенційні — за поточним магазином. Натисніть на магазин, щоб побачити людей.', box);
+  openModal(`📉 ${reg}: покриття вакансій ${grp === 'Товарознавець' ? 'Товарознавця' : grp === 'Заступник' ? 'Заступника' : 'Директора'} по магазинах`, 'Вакансії на рік — середнє за останні 2 роки, за магазином, де відкрилась вакансія; резерв і потенційні — за поточним магазином. Натисніть на магазин, щоб побачити людей.', box);
 }
 const AVL = { 'КР': 'Кадровий резерв', 'П': 'Потенційний' };
 const progYear = (r) => (r.pot ? (r.last ? `${PROG[r.last.prog]} · ${r.last.year}` : 'поза програмою') : `${PROG[r.prog]} · ${r.year}`);
@@ -487,7 +521,7 @@ function openStoreReserve(reg, store, people, lv, grp) {
     T('prog', 'Програма · потік', progYear),
     T('pos', 'Посада зараз', (r) => person(r.pid).cur_pos || '—'),
   ], people, { onRow: (r) => openPerson(r.pid), sort: 'av', dir: 1 });
-  openModal(`🏪 ${store} · на ${GRP_TO[grp]} ${people.length}`, `${reg}. Вакансій ${GRP_TO[grp]} за 12 міс: ${lv.length}. Натисніть на рядок, щоб відкрити історію.`, box);
+  openModal(`🏪 ${store} · на ${GRP_TO[grp]} ${people.length}`, `${reg}. Вакансій ${GRP_TO[grp]} на рік (середнє за 2 роки): ${fmtVac(perYear(lv.length))}. Натисніть на рядок, щоб відкрити історію.`, box);
 }
 
 // «Прогноз потреби в резерві»: yearly vacancies = average of the last two
@@ -522,7 +556,6 @@ function regionTable(cols, rows, opts) {
   return [el('div', { class: 'filters-inline' }, ff('Регіон', sel)), box];
 }
 function openAvailable(grp, rows) {
-  if (grp === 'Товарознавець') return openPotAvailable(rows, grp);
   const kids = regionTable([
     T('name', 'ПІБ', (r) => person(r.pid).name, { cell: (r) => el('span', { class: 'link', text: person(r.pid).name, tip: personTip(r) }) }),
     T('av', 'Резерв', (r) => AVL[r.av], { cell: (r) => pill(OSTAT, AVL[r.av]), sortv: (r) => (r.av === 'КР' ? 0 : 1) }),
@@ -531,8 +564,8 @@ function openAvailable(grp, rows) {
     T('store', 'Магазин', (r) => r.fStore || ''),
     T('reg', 'Регіон', (r) => r.fReg || ''),
   ], rows, { onRow: (r) => openPerson(r.pid), sort: 'av', dir: 1, tall: true });
-  openModal(`🧩 Доступний резерв на ${grp === 'Заступник' ? 'Заступника' : 'Директора'} · ${rows.length}`,
-    `Випускники ${grp === 'Заступник' ? 'LH 1.0' : 'LH 2.0'}, які працюють і ще не на посаді ${grp === 'Заступник' ? 'Заступника' : 'Директора'}${state.reg ? ` · регіон ${state.reg}` : ''}. Натисніть на рядок, щоб відкрити історію.`, ...kids);
+  openModal(`🧩 Доступний резерв на ${GRP_TO[grp]} · ${rows.length}`,
+    `Випускники ${PROG[GRP_PROG[grp]]} зі статусом «Кадровий резерв», які працюють і ще не на посаді ${GRP_TO[grp]}${state.reg ? ` · регіон ${state.reg}` : ''}. Натисніть на рядок, щоб відкрити історію.`, ...kids);
 }
 
 function openPotAvailable(rows, grp = 'Товарознавець') {
@@ -543,7 +576,7 @@ function openPotAvailable(rows, grp = 'Товарознавець') {
     T('reg', 'Регіон', (r) => r.fReg || ''),
     T('note', 'Коментар', (r) => r.note || ''),
   ], rows, { onRow: (r) => openPerson(r.pid), sort: 'name', tall: true });
-  openModal(`🌱 Потенційні на ${GRP_TO[grp]} · ${rows.length}`, `ІПР / Сертифіковані та відмічені вручну на вкладці «Потенційні», які працюють зараз${state.reg ? ` · регіон ${state.reg}` : ''}. Натисніть на рядок, щоб відкрити історію.`, ...kids);
+  openModal(`🌱 Потенційні на ${GRP_TO[grp]} · ${rows.length}`, `ІПР / Сертифіковані та відмічені вручну на вкладці «HiPo», які працюють зараз${state.reg ? ` · регіон ${state.reg}` : ''}. Натисніть на рядок, щоб відкрити історію.`, ...kids);
 }
 
 // «Швидкість виходу на посаду»: days from the stream start to the first
@@ -649,7 +682,7 @@ function forecastRows(base) {
   const inReg = (x) => (!state.reg || x.r === state.reg) && (!state.store || x.s === state.store);
   const rows = ['Товарознавець', 'Заступник', 'Директор'].map((grp) => {
     const prog = GRP_PROG[grp];
-    const vac = D.leaves.filter((l) => l.grp === grp && ['Звільнення', 'Пониження', 'Підвищення'].includes(l.kind) && l.d >= since && inReg(l)).length / 2;
+    const vac = D.leaves.filter((l) => l.grp === grp && ['Звільнення', 'Пониження', 'Підвищення', 'Перехід поза магазини'].includes(l.kind) && l.d >= since && inReg(l)).length / 2;
     const ap = D.aps.filter((a) => a.grp === grp && a.d >= since && inReg(a));
     const lh = ap.filter((a) => a.cat === 'LH').length;
     const factShare = ratio(lh, ap.length);
@@ -698,25 +731,58 @@ function openForecast(base, grp) {
 
 // «Покриття вакансій кадровим резервом»: available reserve toward a position
 // vs. vacancies that opened on it over the last 12 months.
+// vacancies per year, as in «Потреба на рік»: the last 2 years / 2
+const VAC_YEARS = 2;
+const perYear = (n) => n / VAC_YEARS;
+const fmtVac = (v) => (Number.isInteger(v) ? String(v) : String(Math.round(v * 10) / 10).replace('.', ','));
 function renderTurnover(base) {
-  const from = new Date(D.today); from.setFullYear(from.getFullYear() - 1);
+  const from = new Date(D.today); from.setFullYear(from.getFullYear() - VAC_YEARS);
   const since = from.toISOString().slice(0, 10);
   // a vacancy opens on dismissal, demotion or promotion from the post
-  const KINDS = { 'Звільнення': { c: '#111' }, 'Пониження': { c: C.red }, 'Підвищення': { c: C.blue } };
+  const KINDS = { 'Звільнення': { c: '#111' }, 'Пониження': { c: C.red }, 'Підвищення': { c: C.blue }, 'Перехід поза магазини': { c: C.violet } };
   const lv = D.leaves.filter((l) => KINDS[l.kind] && l.d >= since && l.d <= D.today && (!state.reg || l.r === state.reg) && (!state.store || l.s === state.store));
   // available reserve (LH graduates) + people marked «Потенційний», by current store
   const people = base.filter((x) => x.av).concat(potRows('TZ'), potRows('LH1'), potRows('LH2'));
+  // «1 людина / 2 людини / 5 людей», «на 1 вакансію / 2 вакансії / 5 вакансій»
+  const plural = (n, f) => { const t = n % 100, u = n % 10; return f[t > 10 && t < 20 ? 2 : u === 1 ? 0 : u >= 2 && u <= 4 ? 1 : 2]; };
   const one = (grp) => {
     const prog = GRP_PROG[grp];
     const res = people.filter((x) => x.prog === prog && x.av === 'КР').length, pot = people.filter((x) => x.prog === prog && x.pot).length;
     const out = lv.filter((l) => l.grp === grp);
-    const cov = ratio(res + pot, out.length);
-    const months = out.length ? (res + pot) / (out.length / 12) : null;
-    return el('div', { class: 'kpi-tile' },
-      el('div', { class: 'kpi-value ' + rateCls(cov), text: out.length ? fmtPct(cov) : '—' }),
-      el('div', { class: 'kpi-label has-tip', text: `Покриття вакансій · ${grp}`, tip: metTip('turnover') }),
-      el('div', { class: 'kpi-sub', text: `резерв ${res} + потенційні ${pot}` + ` · вакансій за 12 міс ${out.length}` + (months != null ? ` · ≈ ${Math.round(months * 10) / 10} міс вакансій` : '') }),
-      el('div', { class: 'legend', style: 'margin-top:8px' }, Object.keys(KINDS).map((k) => { const n = out.filter((l) => l.kind === k); return n.length ? el('span', { tip: () => [el('b', { text: `${grp} · ${k}: ${n.length}` }), namesList(n.map((l) => l.n))] }, el('i', { style: `background:${KINDS[k].c}` }), `${k} ${n.length}`) : null; })));
+    const vac = perYear(out.length); // a year, on average
+    const cov = ratio(res + pot, vac);
+    const months = vac ? (res + pot) / (vac / 12) : null;
+    const n = res + pot, vacR = Math.round(vac);
+    // the reasons and the people — in a window on click
+    const open = () => {
+      const box = el('div');
+      makeTable(box, [
+        T('d', 'Дата', (l) => fmtDate(l.d), { sortv: (l) => l.d }),
+        T('n', 'ПІБ', (l) => l.n || ''),
+        T('kind', 'Причина', (l) => l.kind, { cell: (l) => el('span', {}, el('i', { class: 'dot', style: `background:${KINDS[l.kind].c}` }), ` ${l.kind}`) }),
+        T('s', 'Магазин', (l) => l.s || ''),
+        T('r', 'Регіон', (l) => l.r || ''),
+      ], out, { sort: 'd', dir: -1, tall: true });
+      const by = Object.keys(KINDS).map((k) => [k, out.filter((l) => l.kind === k).length]).filter(([, c]) => c);
+      openModal(`📉 Покриття вакансій · ${grp} · ${out.length ? fmtPct(cov) : '—'}`,
+        `Кадровий резерв ${res} + потенційні ${pot} на ${fmtVac(vac)} ${plural(vacR, ['вакансію', 'вакансії', 'вакансій'])} на рік — середнє за 2 роки (${out.length} з ${fmtDate(since)})`
+          + (months != null ? `; резерву вистачить ≈ на ${String(Math.round(months * 10) / 10).replace('.', ',')} міс` : '')
+          + (by.length ? `. ${by.map(([k, c]) => `${k}: ${c}`).join(' · ')}.` : '.'),
+        box);
+    };
+    const fc1 = forecastRows(base).find((r) => r.grp === grp);
+    const cell = (v, label, cls, fn, title) => el('div', { class: 'rt-cell' + (fn ? ' rt-click' : ''), title: title || null,
+      onclick: fn ? (ev) => { ev.stopPropagation(); fn(); } : null },
+    el('div', { class: 'rt-val ' + (cls || ''), text: v }), el('div', { class: 'rt-lab', text: label }));
+    return el('div', { class: 'rt-tile cov-tile', role: 'button', tabindex: 0, title: 'Натисніть, щоб побачити вакансії і причини',
+      onclick: open, onkeydown: (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); } } },
+      el('div', { class: 'rt-head cov-head', text: grp }),
+      el('div', { class: 'rt-vals three' },
+        // vacancies → HiPo → the share they cover
+        cell(String(vacR), 'Вакансій на рік', '', () => openForecast(base, grp),
+          fc1 ? `Ціль ${fmtPct(fc1.share).replace(',0%', '%')} з внутрішніх призначень · натисніть для розрахунку потреби` : null),
+        cell(String(n), 'HiPo', n === 0 ? 'v-red' : ''),
+        cell(out.length ? fmtPct(cov) : '—', 'Покриття', rateCls(cov))));
   };
   const grp = state.covTo;
   const glv = lv.filter((l) => l.grp === grp), gpeople = people.filter((x) => x.prog === GRP_PROG[grp]);
@@ -725,12 +791,12 @@ function renderTurnover(base) {
   makeTable(box, coverageCols('Регіон', grp), regs.map((r) => coverageRow(r, glv.filter((l) => l.r === r), gpeople.filter((x) => x.fReg === r), grp)),
     { sort: 'c', dir: 1, onRow: (row) => openRegionStores(row.k, glv.filter((l) => l.r === row.k), gpeople.filter((x) => x.fReg === row.k), grp) });
   const det = el('details', { class: 'lh-regions' }, el('summary', { text: 'По регіонах' }),
-    el('div', { class: 'seg-row' }, seg([['Товарознавець', 'Товарознавець'], ['Заступник', 'Заступник'], ['Директор', 'Директор']], grp, (v) => { state.covTo = v; state.covOpen = true; })), box);
+    el('div', { class: 'seg-row' }, seg([['Директор', 'Директор'], ['Заступник', 'Заступник'], ['Товарознавець', 'Товарознавець']], grp, (v) => { state.covTo = v; state.covOpen = true; })), box);
   if (state.covOpen) det.open = true;
   det.addEventListener('toggle', () => { state.covOpen = det.open; });
-  return card('turnover', ['📉 ', el('span', { class: 'has-tip', text: 'Покриття вакансій кадровим резервом', tip: metTip('turnover') }), ` · ${fmtDate(since)} – ${fmtDate(D.today)}`],
-    'Скільки людей у доступному резерві та потенційних на кожну вакансію Товарознавця, Заступника чи Директора, що відкрилась за останні 12 місяців: звільнення, пониження або підвищення (за регіоном магазину, де відкрилась вакансія). Наведіть на причину, щоб побачити ПІБ.',
-    el('div', { class: 'kpi-grid inner k3' }, one('Товарознавець'), one('Заступник'), one('Директор')),
+  return card('turnover', ['📉 ', el('span', { class: 'has-tip', text: 'Покриття вакансій HiPo', tip: metTip('turnover') })],
+    'Скільки людей у кадровому резерві та потенційних припадає на одну вакансію Директора, Заступника чи Товарознавця за останні 12 місяців. Вакансія — звільнення, перехід на нижчу або на вищу посаду; регіон — магазину, де вона відкрилась. Наведіть на причину, щоб побачити ПІБ.',
+    el('div', { class: 'kpi-grid inner k3' }, one('Директор'), one('Заступник'), one('Товарознавець')),
     det);
 }
 
@@ -753,7 +819,7 @@ function renderInternal() {
   });
   return card('internal', ['🔄 ', el('span', { class: 'has-tip', text: 'Внутрішні призначення', tip: metTip('ihr') })],
     `Усі призначення на посаду ${grp === 'Заступник' ? 'Заступника (ТП + ІТ)' : GRP_TO[grp]}: внутрішні (не навчались у ${prog}), зовнішні та випускники ${prog}. *${D.today.slice(0, 4)} — по ${fmtDate(D.today)}. Регіон і магазин — місце призначення.`,
-    el('div', { class: 'seg-row' }, seg([['Товарознавець', 'Товарознавець'], ['Заступник', 'Заступник'], ['Директор', 'Директор']], state.apTo, (v) => state.apTo = v)),
+    el('div', { class: 'seg-row' }, seg([['Директор', 'Директор'], ['Заступник', 'Заступник'], ['Товарознавець', 'Товарознавець']], state.apTo, (v) => state.apTo = v)),
     el('div', { class: 'legend' }, Object.keys(APC).map((k) => el('span', { tip: k === 'Leader Hub' ? metTip('lhs') : null }, el('i', { style: `background:${APC[k].c}` }), k === 'Leader Hub' ? `Leader Hub (${prog})` : k))), wrap);
 }
 function renderInternalRegions() {
@@ -764,37 +830,43 @@ function renderInternalRegions() {
   regs.forEach((r) => years.forEach((y) => { const g = a.filter((x) => x.r === r && x.y === y); if (!g.length && years.length > 1) { rows.push({ label: `${r} · ${y}`, segs: {} }); return; }
     rows.push({ label: years.length > 1 ? `${r} · ${y}` : r, segs: { 'Внутрішнє призначення': g.filter((x) => x.cat === 'ВП').map(() => ''), 'Зовнішнє призначення': g.filter((x) => x.cat === 'ЗП').map(() => ''), 'Leader Hub': g.filter((x) => x.cat === 'LH').map((x) => x.n) } }); }));
   const ch = stackBars(rows, APC, Object.keys(APC), {});
-  const det = el('details', { class: 'card', id: 'internal-regions' }, el('summary', { text: `🗺 Внутрішні призначення на посаду ${GRP_TO[grp]} по регіонах і роках` }),
-    el('p', { class: 'field-hint', text: 'Кількість призначень у регіоні за рік. Наведіть на сіру смугу, щоб побачити випускників Leader Hub.' }),
+  const det = el('details', { class: 'card', id: 'internal-regions' }, el('summary', { text: '🗺 Внутрішні призначення першої лінії магазинів по роках' }),
     // same switch as «Внутрішні призначення» above (shared choice)
-    el('div', { class: 'seg-row' }, seg([['Товарознавець', 'Товарознавець'], ['Заступник', 'Заступник'], ['Директор', 'Директор']], grp, (v) => { state.apTo = v; state.irOpen = true; })),
+    el('div', { class: 'seg-row' }, seg([['Директор', 'Директор'], ['Заступник', 'Заступник'], ['Товарознавець', 'Товарознавець']], grp, (v) => { state.apTo = v; state.irOpen = true; })),
     el('div', { class: 'legend' }, Object.keys(APC).map((k) => el('span', {}, el('i', { style: `background:${APC[k].c}` }), k))), ch);
   if (state.irOpen) det.open = true;
   det.addEventListener('toggle', () => { state.irOpen = det.open; });
   return det;
 }
 
+const BENCH_KINDS = { '': 'Усі', 'КР': 'Кадровий резерв', 'П': 'Потенційні' };
 function renderBench(base) {
   const by = new Map(D.stores.filter(([r, s]) => (!state.reg || r === state.reg) && (!state.store || s === state.store)).map(([r, s]) => [s, { reg: r, store: s, Товарознавець: [], Заступник: [], Директор: [] }]));
-  base.forEach((x) => { if (!x.av) return; const b = by.get(person(x.pid).cur_store); if (!b) return; b[GRP_OF_PROG[x.prog]].push(x); });
+  // available reserve (КР) + potentials (ІПР / Сертифіковані / marked by hand), by current store
+  const people = base.filter((x) => x.av).concat(potRows('TZ'), potRows('LH1'), potRows('LH2'));
+  const kind = state.benchKind || '';
+  people.forEach((x) => { if (kind && x.av !== kind) return; const b = by.get(person(x.pid).cur_store); if (!b) return; b[GRP_OF_PROG[x.prog]].push(x); });
   const rows = [...by.values()];
   const covered = rows.filter((b) => b.Товарознавець.length + b.Заступник.length + b.Директор.length > 0).length;
+  const what = kind === 'П' ? 'потенційних' : kind === 'КР' ? 'кадрового резерву' : 'резерву';
   const cnt = (k) => (r) => {
-    const g = r[k]; if (!g.length) return el('span', { class: 'flag-red', text: '🚩', tip: () => [el('b', { text: `${r.store}: немає резерву на ${GRP_TO[k]}` })] });
-    const kr = g;
+    const g = r[k]; if (!g.length) return el('span', { class: 'flag-red', text: '🚩', tip: () => [el('b', { text: `${r.store}: немає ${what} на ${GRP_TO[k]}` })] });
+    const kr = g.filter((x) => x.av === 'КР'), pt = g.filter((x) => x.av === 'П');
     return el('span', { class: 'num-tip', text: String(g.length), tip: () => [el('b', { text: `${r.store} · резерв на ${GRP_TO[k]}` }),
       kr.length ? el('div', { class: 'tip-f', text: `Кадровий резерв: ${kr.length}` }) : null, kr.length ? namesList(kr.map((x) => person(x.pid).name)) : null,
+      pt.length ? el('div', { class: 'tip-f', text: `Потенційні: ${pt.length}` }) : null, pt.length ? namesList(pt.map((x) => person(x.pid).name)) : null,
     ] });
   };
   const box = el('div');
-  const c = card('bench', ['🏬 ', el('span', { class: 'has-tip', text: 'Покриття магазинів кадровим резервом', tip: metTip('bench') }), ` · ${covered} з ${rows.length} магазинів (${fmtPct(ratio(covered, rows.length))})`],
-    'Кількість людей у доступному кадровому резерві за поточним магазином. Наведіть на число, щоб побачити, хто це; 🚩 — резерву немає.', box);
+  const c = foldCard('bench', 'benchOpen', ['🏬 ', el('span', { class: 'has-tip', text: 'Покриття магазинів кадровим резервом', tip: metTip('bench') }), ` · ${covered} з ${rows.length} магазинів (${fmtPct(ratio(covered, rows.length))})`],
+    'Скільки людей із кадрового резерву та потенційних працює в кожному магазині зараз. Наведіть на число, щоб побачити, хто це; 🚩 — у магазині нікого немає.',
+    el('div', { class: 'seg-row' }, seg(Object.entries(BENCH_KINDS), kind, (v) => { state.benchKind = v; state.benchOpen = true; })), box);
   makeTable(box, [
     T('reg', 'Регіон', (r) => r.reg),
     T('store', 'Магазин', (r) => r.store),
-    T('tz', 'Товарознавець', (r) => r.Товарознавець.length, { num: true, sortv: (r) => r.Товарознавець.length, cell: cnt('Товарознавець') }),
-    T('dep', 'Заступник', (r) => r.Заступник.length, { num: true, sortv: (r) => r.Заступник.length, cell: cnt('Заступник') }),
     T('dir', 'Директор', (r) => r.Директор.length, { num: true, sortv: (r) => r.Директор.length, cell: cnt('Директор') }),
+    T('dep', 'Заступник', (r) => r.Заступник.length, { num: true, sortv: (r) => r.Заступник.length, cell: cnt('Заступник') }),
+    T('tz', 'Товарознавець', (r) => r.Товарознавець.length, { num: true, sortv: (r) => r.Товарознавець.length, cell: cnt('Товарознавець') }),
   ], rows, { sort: 'dep', dir: 1, tall: true });
   return c;
 }
@@ -863,7 +935,7 @@ function statusEditCell(r) {
 function metrics(parts) {
   const n = parts.length, p1 = parts.filter((x) => x.passed1).length, g = parts.filter((x) => x.grad);
   const cnt = {}; PSTAT_ORDER.forEach((s) => cnt[s] = parts.filter((x) => x.status === s).length);
-  const app = g.filter((x) => x.appointed).length, work = g.filter((x) => person(x.pid).work).length;
+  const app = g.filter((x) => x.appointed).length, work = g.filter((x) => worksNow(person(x.pid))).length;
   return { n, p1, g: g.length, cnt, app, work, cert: ratio(g.length, p1), prog: ratio(g.length, n), conv: ratio(app, g.length), ret: ratio(work, g.length) };
 }
 function renderProgram(root, prog) {
@@ -892,6 +964,9 @@ function renderProgram(root, prog) {
     clickTile(tile(fmtShare(sh), '⚡ Призначені за 6 місяців', `${sh.n} з ${sh.of} випускників${sh.open ? ' · * потік ще триває' : ''}`, rateCls(sh.v), 'speed6'), openSp),
     clickTile(tile(String(hit.length), '🔀 Призначення неуспішних', hit.length ? `отримали посаду ${target} зі статусом ${ngList} · натисніть для переліку` : `ніхто без успішного завершення не отримав посаду ${target}`, null, 'nograd'),
       () => openNoGrad(hit, target))));
+
+  // Leader Hub 3.0: selection → check-points → final status
+  if ((D.funnel || []).some((f) => f.prog === prog)) root.append(renderFunnel(prog));
 
   // donut + success by region
   const g1 = el('div', { class: 'grid-2' });
@@ -933,9 +1008,9 @@ function renderProgram(root, prog) {
   const sRows = stores.map((s) => { const g = base.filter((x) => x.store === s && x.grad); const segs = {}; okKeys.forEach((k) => segs[k] = g.filter((x) => x.status === k).map((x) => person(x.pid).name)); return { label: s, segs, n: g.length }; })
     .sort((a, b) => b.n - a.n || cmpUk(a.label, b.label)).slice(0, 12);
   g2.append(card(prog + '-stores', '⭐ Топ магазинів за випускниками', 'Магазини на момент старту, де найбільше учасників завершили програму успішно (до 12 магазинів).', legend(PSTAT, okKeys), stackBars(sRows, PSTAT, okKeys)));
-  // «Потенційний» named as in the reserve table: «Потенційний кадровий резерв (ІПР)»
+  // «Потенційний» named as in the reserve table: «Потенційний (ІПР)»
   const potSt = PSTAT_ORDER.filter((st) => base.some((x) => x.grad && outcome(x) === 'Потенційний' && x.status === st));
-  const POTL = `Потенційний кадровий резерв (${potSt.join(' / ') || 'ІПР'})`;
+  const POTL = `Потенційний (${potSt.join(' / ') || 'ІПР'})`;
   const ODICT = Object.fromEntries(OSTAT_ORDER.map((k) => [k === 'Потенційний' ? POTL : k, OSTAT[k]]));
   const gr = base.filter((x) => x.grad).map((x) => { const o = outcome(x); return Object.assign({}, x, { o: o === 'Потенційний' ? POTL : o }); });
   const oKeys = Object.keys(ODICT).filter((k) => gr.some((x) => x.o === k));
@@ -960,7 +1035,7 @@ function renderProgram(root, prog) {
   {
     const cb = all.filter((x) => (!state.reg || x.reg === state.reg) && (!state.store || x.store === state.store));
     const cr = [...new Set(cb.map((x) => x.year))].sort().map((y) => Object.assign({ y }, metrics(cb.filter((x) => x.year === y))));
-    const cbox = el('div');
+    const cbox = el('div', { class: 'cohort-table' }); // stretched to the chart's height
     makeTable(cbox, [
       T('y', 'Потік', (r) => r.y), T('n', 'Учасників', (r) => r.n, { num: true, sortv: (r) => r.n }), T('g', 'Успішно', (r) => r.g, { num: true, sortv: (r) => r.g }),
       T('cert', 'Сертифікація', (r) => fmtPct(r.cert), { num: true, sortv: (r) => r.cert, cell: (r) => rateCell(r.cert), tip: 'cert' }),
@@ -969,7 +1044,8 @@ function renderProgram(root, prog) {
       T('ret', 'Утримання', (r) => fmtPct(r.ret), { num: true, sortv: (r) => r.ret, cell: (r) => rateCell(r.ret), tip: 'ret' }),
     ], cr, { sort: 'y', dir: 1 });
     const SER = [['prog', 'Успішність програми', C.green], ['cert', 'Успішність сертифікації', C.violet], ['conv', 'Конверсія', C.yellow], ['ret', 'Утримання', C.blue]];
-    root.append(card(prog + '-cohorts', '📅 Порівняння потоків', 'Фільтри регіону й магазину діють; фільтр року — ні.',
+    // only when there is more than one stream to compare
+    if (cr.length > 1) root.append(card(prog + '-cohorts', '📅 Порівняння потоків', 'Фільтри регіону й магазину діють; фільтр року — ні.',
       el('div', { class: 'cohort-grid' }, cbox, el('div', {}, lineChart(cr.map((r) => String(r.y)), SER.map(([k, label, c]) => ({ label, c, vals: cr.map((r) => r[k]) }))),
         el('div', { class: 'legend center' }, SER.map(([, label, c]) => el('span', {}, el('i', { style: `background:${c}` }), label)))))));
   }
@@ -987,7 +1063,7 @@ function renderProgram(root, prog) {
   if (!pstP.includes(pf.pst)) pf.pst = ''; if (!curP.includes(pf.cur)) pf.cur = '';
   const pRows = rows0.filter((x) => (!pf.reg || x.here.reg === pf.reg) && (!pf.store || x.here.store === pf.store) && (!pf.year || String(x.year) === pf.year)
     && (!pf.pst || x.status === pf.pst) && (!pf.cur || x.cur === pf.cur)
-    && (!pf.q || person(x.pid).name.toLowerCase().includes(pf.q.toLowerCase()) || person(x.pid).tab === pf.q));
+    && (!pf.q || person(x.pid).name.toLowerCase().includes(pf.q.toLowerCase()) || (person(x.pid).tabs || [person(x.pid).tab]).includes(pf.q.trim())));
   let qt;
   const pq = el('input', { type: 'search', class: 'search-input', id: 'pt-q', placeholder: 'ПІБ або таб. номер', value: pf.q,
     oninput: (ev) => { clearTimeout(qt); qt = setTimeout(() => { pf.q = ev.target.value.trim(); render(); const n = ROOT.querySelector('#pt-q'); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 300); } });
@@ -1000,7 +1076,7 @@ function renderProgram(root, prog) {
   const pbox = el('div');
   root.append(card(prog + '-people', '👥 Учасники ' + PROG_FULL[prog], null,
     el('div', { class: 'rs-hint' },
-      el('p', { text: 'Посада, регіон і магазин — на момент оновлення дашборду (для звільнених — регіон і магазин на старті).' }),
+      el('p', { text: 'Посада, регіон і магазин — на момент оновлення дашборду (для звільнених — на момент звільнення); стартові — у підказці на ПІБ.' }),
       el('p', { text: `Наведіть на ПІБ, щоб побачити результати навчання та «старт → зараз»; натисніть — щоб відкрити історію.${admin ? ' Статус у програмі й коментар можна змінити, натиснувши на клітинку. Коментар тут — окремий, адмінський: його бачать лише адміністратори. Потоки й учасників — у ⚙️ Налаштуваннях угорі.' : ''}` })),
     ptools, pbox));
   makeTable(pbox, [
@@ -1014,13 +1090,47 @@ function renderProgram(root, prog) {
     // admin-only comment (separate from the reserve's shared one; see /api/admin-note)
     admin ? T('note', 'Коментар', (r) => (adminNote(r) || {}).note || '', { cell: (r) => { const n = adminNote(r); return editableNote(n ? n.note : '', n, (v) => HOOKS.setAdminNote(r, v)); }, wrap: true }) : null,
   ].filter(Boolean), pRows, { onRow: (r) => openPerson(r.pid), sort: 'status', dir: 1, tall: true, cls: 'rs-table' });
+  // Leader Hub 3.0: the participants right after the stage funnel
+  const fnCard = root.querySelector(`#${prog}-funnel`), peopleCard = root.querySelector(`#${prog}-people`);
+  if (fnCard && peopleCard) fnCard.after(peopleCard);
 }
 const partState = { q: '', reg: '', store: '', year: '', pst: '', cur: '' };
+
+// «Воронка етапів» (Leader Hub 3.0): everyone from the file → passed the selection
+// → КТ 1 → КТ 2 → КТ 3 → finished successfully; a click shows the people
+const STAGES = [['sel', 'Відбір'], ['kt1', 'КТ 1'], ['kt2', 'КТ 2'], ['kt3', 'КТ 3']];
+const OK_FINAL = new Set(['Кадровий резерв', 'ІПР', 'Призначення', 'Сертифікований']);
+function renderFunnel(prog) {
+  const all = D.funnel.filter((f) => f.prog === prog && (!state.year || String(f.year) === state.year) && (!state.reg || f.reg === state.reg) && (!state.store || f.store === state.store));
+  const steps = [{ label: 'Подали заявку', rows: all }]
+    .concat(STAGES.map(([k, label]) => ({ label: `Пройшли ${label}`, rows: all.filter((f) => STAGES.slice(0, STAGES.findIndex(([x]) => x === k) + 1).every(([x]) => f.st[x] === 'pass')) })))
+    .concat([{ label: 'Завершили успішно', rows: all.filter((f) => OK_FINAL.has(f.status)) }]);
+  const top = steps[0].rows.length || 1;
+  const stageCell = (v) => (v === 'pass' ? '✅' : v === 'fail' ? '❌' : '—');
+  const open = (st) => {
+    const box = el('div');
+    makeTable(box, [
+      T('name', 'Учасник', (f) => f.name), T('reg', 'Регіон', (f) => f.reg || ''), T('store', 'Магазин', (f) => f.store || ''),
+      ...STAGES.map(([k, label]) => T(k, label, (f) => stageCell(f.st[k]))),
+      T('status', 'Фінальний статус', (f) => f.status || '', { cell: (f) => (f.status ? pill(PSTAT, f.status) : '—') }),
+    ], st.rows, { sort: 'name', dir: 1, tall: true });
+    openModal(`🔻 ${PROG_FULL[prog]} · ${st.label} · ${st.rows.length}`, null, box);
+  };
+  const rows = steps.map((st, i) => {
+    const n = st.rows.length, prev = i ? steps[i - 1].rows.length : n, lost = prev - n;
+    return el('div', { class: 'fn-row', role: 'button', tabindex: 0, onclick: () => open(st), onkeydown: (ev) => { if (ev.key === 'Enter') open(st); } },
+      el('div', { class: 'fn-label', text: st.label }),
+      el('div', { class: 'fn-track' }, el('div', { class: 'fn-bar' + (i === steps.length - 1 ? ' fn-last' : ''), style: `width:${Math.max(n / top * 100, n ? 3 : 0)}%` }, el('span', { text: String(n) }))),
+      el('div', { class: 'fn-pct', text: fmtPct(n / top) }),
+      el('div', { class: 'fn-lost', text: i && lost > 0 ? `−${lost}` : '' }));
+  });
+  return card(prog + '-funnel', '🔻 Воронка етапів', 'Скільки учасників пройшли кожен етап; «−N» — скільки відсіялося на цьому кроці. Натисніть на рядок, щоб побачити людей.', el('div', { class: 'fn' }, rows));
+}
 // a participant's status now, in the reserve's words
 function partCurStatus(x) {
   const o = resStatus(x), p = person(x.pid);
   if (o === 'Не в резерві') return p.work ? 'Працює без призначення' : 'Звільнення';
-  if (o === 'Потенційний') return AUTO_POTENTIAL.has(x.status) ? `Потенційний кадровий резерв (${x.status})` : 'Потенційний кадровий резерв (вручну)';
+  if (o === 'Потенційний') return AUTO_POTENTIAL.has(x.status) ? `Потенційний (${x.status})` : 'Потенційний (вручну)';
   return o || '—';
 }
 function partCurCls(x) {
@@ -1030,7 +1140,9 @@ function partCurCls(x) {
 // where they are now (dismissed — where they started)
 function partWhere(x) {
   const p = person(x.pid);
-  return p.work ? { pos: p.cur_pos, reg: p.cur_reg, store: p.cur_store } : { pos: p.last_pos || x.pos_in, reg: x.reg, store: x.store };
+  // dismissed: where they worked when they left (the start place is in the hover)
+  return p.work ? { pos: p.cur_pos, reg: p.cur_reg, store: p.cur_store }
+    : { pos: p.last_pos || x.pos_in, reg: !p.last_store || p.last_store === x.store ? p.last_reg || x.reg : p.last_reg, store: p.last_store || x.store };
 }
 const adminNote = (x) => (D.adminNotes || {})[`${x.pid}|${x.prog}|${x.year}`];
 
@@ -1109,11 +1221,11 @@ function renderGoneBlock() {
     T('after', 'Після завершення', (e) => { const m = after(e); return m == null ? '—' : m < 0 ? 'під час навчання' : `${m} міс`; }, { num: true, sortv: (e) => after(e) }),
   ], shown, { onRow: (e) => openPerson(e.pid), sort: 'd', dir: -1, tall: true, cls: 'rs-table' });
   const n = (k) => inScope.filter((e) => !k || e.kindNow === k).length;
-  return card('gone', `🚪 Звільнені кадрові резервісти та потенційні · ${shown.length}`,
+  return foldCard('gone', 'goneOpen', `🚪 Звільнені кадрові резервісти та потенційні · ${shown.length}`,
     'Хто звільнився з компанії, будучи в кадровому резерві або серед потенційних, — за «Історією працівника». «Після завершення» — скільки місяців минуло від завершення потоку до звільнення. Натисніть на рядок, щоб відкрити історію.',
     el('div', { class: 'seg-row' },
       seg([['', `Усі · ${n('')}`], ['res', `Кадровий резерв · ${n('res')}`], ['pot', `Потенційні · ${n('pot')}`]], goneState.kind, (v) => { goneState.kind = v; }),
-      seg([['', 'Усі посади'], ['TZ', 'Товарознавець'], ['LH1', 'Заступник'], ['LH2', 'Директор']], goneState.to, (v) => { goneState.to = v; }),
+      seg([['', 'Усі посади'], ['LH2', 'Директор'], ['LH1', 'Заступник'], ['TZ', 'Товарознавець']], goneState.to, (v) => { goneState.to = v; }),
       seg([['1', '1 міс'], ['3', '3 міс'], ['12', '12 міс'], ['', 'Увесь час']], goneState.period, (v) => { goneState.period = v; })),
     box);
 }
@@ -1151,7 +1263,7 @@ function potRegionTree(regs, potAll) {
   const tot = potBuckets(pot);
   const foot = el('tfoot', {}, el('tr', {}, el('td', { text: 'Разом' }), COLS.map(([k]) => el('td', { class: 'num', text: String(tot[k].length) })), el('td', { class: 'num', text: String(tot.all.length) })));
   return card('pot-regions', `🗺 Потенційні по регіонах · ${pot.length}`,
-    'Хто працює зараз і може піти в програму розвитку, за поточним регіоном: автоматично (статус у програмі «ІПР» чи «Сертифікований») і відмічені вручну. 🚩 — у регіоні немає потенційних на цю посаду. Натисніть на регіон, щоб побачити магазини; на магазин — щоб побачити людей.',
+    'Потенційні, які працюють зараз, за поточним регіоном: автоматично (статус у програмі «ІПР» чи «Сертифікований») і додані вручну. 🚩 — у регіоні немає HiPo на цю посаду. Натисніть на регіон, щоб побачити магазини; на магазин — щоб побачити людей.',
     el('div', { class: 'seg-row' }, seg([['', `Усі · ${potAll.length}`], ['no', `Ще не брали участі · ${nWas(false)}`], ['yes', `Вже брали участь у проєкті · ${nWas(true)}`]], state.potWas, (v) => { state.potWas = v; })),
     el('div', { class: 'table-scroll' }, el('table', { class: 'data-table pivot pot-tree' }, el('thead', {}, head), tb, foot)));
 }
@@ -1202,16 +1314,16 @@ function openPotentialStores(reg, people, dev) {
 function openPotentialPeople(reg, store, rows, regPeople, dev) {
   const box = el('div');
   makeTable(box, [
-    T('name', 'ПІБ', (e) => person(e.pid).name, { cell: (e) => el('span', { class: 'link', text: person(e.pid).name }) }),
-    T('tab', 'Таб. №', (e) => person(e.pid).tab || '—'),
+    T('name', 'ПІБ', (e) => person(e.pid).name, { cell: (e) => el('span', {}, el('span', { class: 'link', text: person(e.pid).name }), staleMark(e)) }),
+    T('tab', 'Таб. №', (e) => tabsOf(person(e.pid))),
     dev ? T('to', 'Програма', (e) => DEV_PROG[e.prog], { sortv: (e) => ({ LH1: 0, LH2: 1, TZ: 2 }[e.prog]) }) : T('to', 'Потенційний на', (e) => potTo(e.prog), { sortv: (e) => ({ TZ: 0, LH1: 1, LH2: 2 }[e.prog]) }),
     T('pos', 'Посада зараз', (e) => person(e.pid).cur_pos || '—'),
     dev ? T('prog', 'Участь у програмах', (e) => (e.rows.length ? e.rows.map((x) => `${PROG[x.prog]} · ${x.year}: ${x.status}`).join('; ') : '—')) : null,
     T('note', 'Коментар', (e) => (e.manual ? e.manual.note : '')),
     T('at', 'Відмічено', (e) => (e.manual ? fmtDate(e.manual.at.slice(0, 10)) + (e.manual.by ? ` · ${e.manual.by}` : '') : '')),
-  ].filter(Boolean), rows, { onRow: (e) => openPerson(e.pid), sort: 'to', dir: 1, rowCls: (e) => (potStale(e) ? 'row-stale' : null) });
+  ].filter(Boolean), rows, { onRow: (e) => openPerson(e.pid), sort: 'to', dir: 1 });
   const back = el('button', { class: 'btn btn-secondary btn-sm', text: '← До магазинів регіону', onclick: () => openPotentialStores(reg, regPeople, dev) });
-  openModal(`🏪 ${store} · потенційні ${rows.length}`, rows.length ? `${reg}. Натисніть на людину, щоб відкрити історію.` : `${reg}. Потенційних у магазині немає — додайте через «+ Додати потенційного».`, el('div', { class: 'seg-row' }, back), box);
+  openModal(`🏪 ${store} · потенційні ${rows.length}`, rows.length ? `${reg}. Натисніть на людину, щоб відкрити історію.` : `${reg}. HiPo у магазині немає — додайте через «+ Додати HiPo».`, el('div', { class: 'seg-row' }, back), box);
 }
 
 // ================= TAB: Статуси резерву =================
@@ -1245,8 +1357,8 @@ const rsState = { prog: 'LH1', reg: '', store: '', year: '', view: 'avail' };
 const RS_VIEWS = { avail: 'Кадровий резерв і потенційні', work: 'Усі, хто працює' };
 function rsStatusLabel(e) {
   if (e.final !== 'Потенційний') return e.final;
-  if (e.last && AUTO_POTENTIAL.has(e.last.status) && !(e.manual && e.manual.status === 'Потенційний')) return `Потенційний кадровий резерв (${e.last.status})`;
-  return 'Потенційний кадровий резерв (вручну)';
+  if (e.last && AUTO_POTENTIAL.has(e.last.status) && !(e.manual && e.manual.status === 'Потенційний')) return `Потенційний (${e.last.status})`;
+  return 'Потенційний (вручну)';
 }
 function commentCell(e) {
   const rn = (D.rnotes || {})[e.key];
@@ -1284,20 +1396,20 @@ function renderStatusTable(all) {
   const sel = (label, cur, items, set) => el('select', { 'aria-label': label, onchange: (ev) => { set(ev.target.value); render(); } },
     items.map(([v, t]) => el('option', { value: v, text: t, selected: v === cur || null })));
   const tools = el('div', {},
-    el('div', { class: 'seg-row' }, seg([['TZ', 'Товарознавець · LH БЕК'], ['LH1', 'Заступник · LH 1.0'], ['LH2', 'Директор · LH 2.0']], rsState.prog, (v) => { rsState.prog = v; rsState.year = ''; })),
+    el('div', { class: 'seg-row' }, seg([['LH2', 'Директор · LH 2.0'], ['LH1', 'Заступник · LH 1.0'], ['TZ', 'Товарознавець · LH БЕК']], rsState.prog, (v) => { rsState.prog = v; rsState.year = ''; })),
     el('div', { class: 'filters-inline rs-tools' },
       ff('ПІБ працівника', searchBox(), 'wide'),
       ff('Регіон', sel('Регіон', rsState.reg, [['', 'Усі регіони'], ...regs.map((r) => [r, r])], (v) => { rsState.reg = v; rsState.store = ''; })),
       ff('Магазин', sel('Магазин', rsState.store, [['', 'Усі магазини'], ...stores.map((r) => [r, r])], (v) => { rsState.store = v; }), 'wide'),
       ff('Рік (потік)', sel('Потік', rsState.year, [['', 'Усі роки'], ...years.map((y) => [y, y])], (v) => { rsState.year = v; })),
-      ff('Статус', sel('Статус', rsState.view, [...Object.entries(RS_VIEWS), ...RES_ORDER.filter((k) => pool.some((e) => e.final === k)).map((k) => [k, k])], (v) => { rsState.view = v; }), 'wide')));
+      ff('Статус', sel('Статус', rsState.view, [...Object.entries(RS_VIEWS), ...RES_ORDER.filter((k) => pool.some((e) => e.final === k)).map((k) => [k, stLabel(k)])], (v) => { rsState.view = v; }), 'wide')));
   const box = el('div');
   const manualCell = (e) => {
-    // «Потенційний» is set on the «Потенційні» tab only
+    // «Потенційний» is set on the «HiPo» tab only (buttons there)
     const opts = D.reserveStatuses.filter((k) => k !== 'Потенційний' || (e.manual && e.manual.status === k));
     return el('select', { class: 'lh-status st-sel ' + (e.manual ? (OSTAT[e.manual.status] || {}).cls || '' : 'st-nc'), onclick: (ev) => ev.stopPropagation(),
       onchange: (ev) => HOOKS.setReserveStatus(e, ev.target.value, e.manual ? e.manual.note : '') },
-    el('option', { value: '', text: '— авто —' }), opts.map((k) => el('option', { value: k, text: k, selected: e.manual && e.manual.status === k || null })));
+    el('option', { value: '', text: '— авто —' }), opts.map((k) => el('option', { value: k, text: stLabel(k), selected: e.manual && e.manual.status === k || null })));
   };
   // ⭐ exception: demoted, but kept in the reserve by hand
   const star = (e) => e.auto === 'Пониження' && e.final === 'Кадровий резерв';
@@ -1313,7 +1425,7 @@ function renderStatusTable(all) {
     T('year', 'Потік', (e) => (e.last ? e.last.year : ''), { num: true, sortv: (e) => (e.last ? e.last.year : 0) }),
     admin ? T('manual', 'Статус вручну', (e) => (e.manual ? e.manual.status : ''), { cell: manualCell }) : null,
     T('note', 'Коментар', (e) => ((D.rnotes || {})[e.key] || {}).note || (e.manual && e.manual.note) || '', { cell: commentCell }),
-  ].filter(Boolean), shown, { onRow: (e) => openPerson(e.pid), sort: 'final', dir: 1, tall: true, cls: 'rs-table' }); // «понад рік» — highlighted on «Потенційні» only
+  ].filter(Boolean), shown, { onRow: (e) => openPerson(e.pid), sort: 'final', dir: 1, tall: true, cls: 'rs-table' }); // «понад рік» — highlighted on «HiPo» only
   return card('res-status', ['👥 ', el('span', { class: 'has-tip', text: 'Доступний кадровий резерв', tip: metTip('avail') })],
     null,
     el('div', { class: 'rs-hint' },
@@ -1324,7 +1436,7 @@ function renderStatusTable(all) {
     tools, box);
 }
 
-// «Потенційні» tab: who could be brought into a programme (marked by hand)
+// «HiPo» tab: who could be brought into a programme (marked by hand)
 function renderPotentials(root) {
   const all = statusEntries();
   const potAll = all.filter((e) => e.final === 'Потенційний');
@@ -1348,9 +1460,18 @@ function renderPotentials(root) {
   })));
 
   // list + adding
-  const stale = potAll.filter(potStale);
+  // «Учасники LH» — were in a programme; «Під розвиток» — marked by hand, outside the programmes
+  // «Кадровий резерв» — the reserve itself; «Усі» — HiPo: the reserve and the potentials together
+  const isLH = (e) => e.rows.length > 0;
+  const src = state.potSrc || 'all';
+  const isHipo = (e) => e.final === 'Потенційний';
+  const krAll = all.filter((e) => e.final === 'Кадровий резерв' && person(e.pid).work);
+  const SRC = { kr: krAll, lh: potAll.filter(isLH), dev: potAll.filter((e) => !isLH(e)), all: krAll.concat(potAll) };
+  const inSrc = SRC[src] || SRC.all;
+  const progCols = src !== 'dev'; // programme stream / status: not for people outside the programmes
+  const stale = inSrc.filter(potStale);
   if (!stale.length) state.potStale = false;
-  const shown = potAll.filter((e) => qMatch(e) && (!state.potStale || potStale(e)) && (!state.potTo || e.prog === state.potTo));
+  const shown = inSrc.filter((e) => qMatch(e) && (!state.potStale || potStale(e)) && (!state.potTo || e.prog === state.potTo));
   const box = el('div');
   // keep: re-mark as «Потенційний» (the year restarts); remove: «Не в резерві»
   // (a mark by hand is simply dropped unless the programme status makes them a potential)
@@ -1358,37 +1479,60 @@ function renderPotentials(root) {
   const drop = (e) => (e.auto === 'Потенційний' ? HOOKS.setReserveStatus(e, 'Не в резерві', e.manual ? e.manual.note : '') : HOOKS.setReserveStatus(e, '', ''));
   const btn = (text, title, cls, fn) => el('button', { class: 'btn btn-sm ' + cls, text, title, onclick: (ev) => { ev.stopPropagation(); fn(); } });
   const canEdit = (e) => !HOOKS.canEditRegion || HOOKS.canEditRegion(person(e.pid).cur_reg || e.reg);
+  // «Статус вручну» — admins only (the regional team works with the potentials only; the server checks it too)
+  const admin = !HOOKS.readOnly;
+  const manualCell = (e) => {
+    const opts = D.reserveStatuses.filter((k) => k !== 'Потенційний' || (e.manual && e.manual.status === k));
+    return el('select', { class: 'lh-status st-sel ' + (e.manual ? (OSTAT[e.manual.status] || {}).cls || '' : 'st-nc'), 'aria-label': `Статус вручну: ${e.name}`,
+      onclick: (ev) => ev.stopPropagation(), onchange: (ev) => HOOKS.setReserveStatus(e, ev.target.value, e.manual ? e.manual.note : '') },
+    el('option', { value: '', text: '— авто —' }), opts.map((k) => el('option', { value: k, text: stLabel(k), selected: e.manual && e.manual.status === k || null })));
+  };
   makeTable(box, [
-    T('name', 'ПІБ', (e) => e.name, { cell: (e) => el('span', { class: 'link', text: e.name, tip: e.manual && e.manual.status === 'Потенційний'
+    T('name', 'ПІБ', (e) => e.name, { cell: (e) => el('span', {}, el('span', { class: 'link', text: e.name, tip: e.manual && e.manual.status === 'Потенційний'
       ? () => [el('b', { text: e.name }), el('div', { text: `Відмічено вручну ${fmtDate(e.manual.at.slice(0, 10))}${e.manual.by ? ` · ${e.manual.by}` : ''}` }), e.manual.note ? el('div', { class: 'muted', text: `«${e.manual.note}»` }) : null]
-      : null }) }),
-    HOOKS.readOnly ? null : T('tab', 'Таб. №', (e) => person(e.pid).tab || '—'), // admins only
-    T('to', 'Потенційний на', (e) => potTo(e.prog), { sortv: (e) => ({ TZ: 0, LH1: 1, LH2: 2 }[e.prog]) }),
+      : null }), staleMark(e)) }),
+    HOOKS.readOnly ? null : T('tab', 'Таб. №', (e) => tabsOf(person(e.pid))), // admins only
+    src === 'all' ? T('kind', 'Статус', (e) => rsStatusLabel(e), { cell: (e) => el('span', { class: 'pill ' + ((OSTAT[e.final] || {}).cls || 'st-nc'), text: rsStatusLabel(e) }), sortv: (e) => (isHipo(e) ? 1 : 0) }) : null,
+    T('to', src === 'kr' || src === 'all' ? 'На посаду' : 'Потенційний на', (e) => potTo(e.prog), { sortv: (e) => ({ LH2: 0, LH1: 1, TZ: 2 }[e.prog]) }),
     T('pos', 'Посада зараз', (e) => (person(e.pid).work ? person(e.pid).cur_pos : 'не працює')),
     T('store', 'Магазин', (e) => e.store || ''),
     T('reg', 'Регіон', (e) => e.reg || ''),
     // the latest programme: stream and status apart (earlier ones on hover)
-    T('stream', 'Потік', (e) => (e.last ? `${PROG[e.last.prog]} · ${e.last.year}` : 'поза програмою'),
-      { sortv: (e) => (e.last ? e.last.year * 10 + tgtRank(e.last.prog) : 0),
-        cell: (e) => el('span', { text: e.last ? `${PROG[e.last.prog]} · ${e.last.year}` : 'поза програмою', class: e.last ? null : 'muted',
-          tip: e.rows.length > 1 ? () => [el('b', { text: 'Усі програми' }), ...e.rows.map((x) => el('div', { text: `${PROG[x.prog]} · ${x.year}: ${x.status}` }))] : null }, e.rows.length > 1 ? el('span', { class: 'muted', text: ` +${e.rows.length - 1}` }) : null) }),
-    T('pst', 'Статус у програмі', (e) => (e.last ? e.last.status : ''), { cell: (e) => (e.last ? pill(PSTAT, e.last.status) : el('span', { class: 'muted', text: '—' })), sortv: (e) => (e.last ? PSTAT_ORDER.indexOf(e.last.status) : 99) }),
-    T('since', 'У потенційних з', (e) => (potSince(e) ? fmtDate(potSince(e)) : '—'), { sortv: (e) => potSince(e) || '', tip: 'potsince' }),
+    progCols ? T('stream', 'Потік', (e) => (e.last ? String(e.last.year) : ''),
+      { num: true, sortv: (e) => (e.last ? e.last.year * 10 + tgtRank(e.last.prog) : 0),
+        cell: (e) => el('span', { text: e.last ? String(e.last.year) : '', title: e.last ? PROG_FULL[e.last.prog] : null,
+          tip: e.rows.length > 1 ? () => [el('b', { text: 'Усі програми' }), ...e.rows.map((x) => el('div', { text: `${PROG[x.prog]} · ${x.year}: ${x.status}` }))] : null }, e.rows.length > 1 ? el('span', { class: 'muted', text: ` +${e.rows.length - 1}` }) : null) }) : null,
+    !progCols ? null : T('pst', 'Статус у програмі', (e) => (e.last ? e.last.status : ''), { cell: (e) => (e.last ? pill(PSTAT, e.last.status) : el('span', { class: 'muted', text: '—' })), sortv: (e) => (e.last ? PSTAT_ORDER.indexOf(e.last.status) : 99) }),
+    admin ? T('manual', 'Статус вручну', (e) => (e.manual ? stLabel(e.manual.status) : ''), { cell: manualCell }) : null,
+    src === 'kr' ? null : T('since', 'У потенційних з', (e) => (potSince(e) ? fmtDate(potSince(e)) : '—'), { sortv: (e) => potSince(e) || '', tip: 'potsince' }),
     // regional team: keep / remove only people working in its own regions
-    T('del', '', () => '', { cell: (e) => (!canEdit(e) ? null : potStale(e)
+    // only potentials rows: a manual «Кадровий резерв» must not be dropped from here
+    src === 'kr' ? null : T('del', '', () => '', { cell: (e) => (!canEdit(e) || !isHipo(e) ? null : potStale(e)
       ? el('span', { class: 'btn-pair' }, btn('✓ Залишити', 'Досі потенційний — рік рахується заново від сьогодні', 'btn-primary', () => keep(e)), btn('✕ Прибрати', 'Більше не потенційний — статус резерву «Не в резерві»', 'btn-secondary', () => drop(e)))
       : e.manual ? btn('✕', 'Прибрати з потенційних', 'btn-secondary', () => drop(e)) : null) }),
-  ].filter(Boolean), shown, { onRow: (e) => openPerson(e.pid), sort: 'to', dir: 1, tall: true, cls: 'rs-table', rowCls: (e) => (potStale(e) ? 'row-stale' : null) });
-  const cnt = (p) => potAll.filter((e) => !p || e.prog === p).length;
-  root.append(card('pot-list', `🌱 Потенційні · ${potAll.length}`, 'Сертифіковані та ІПР потрапляють сюди автоматично і переходять у кадровий резерв, коли статус у програмі стане «Кадровий резерв»; інших можна відмітити вручну. Жовтим — понад рік у потенційних (від завершення потоку або від відмітки): вирішіть «Залишити» чи «Прибрати». У доступний кадровий резерв не входять. Натисніть на рядок, щоб відкрити історію.',
-    el('div', { class: 'seg-row' }, seg([['', `Усі · ${cnt('')}`], ['TZ', `Товарознавець · ${cnt('TZ')}`], ['LH1', `Заступник · ${cnt('LH1')}`], ['LH2', `Директор · ${cnt('LH2')}`]], state.potTo, (v) => { state.potTo = v; })),
+  ].filter(Boolean), shown, { onRow: (e) => openPerson(e.pid), sort: 'to', dir: 1, tall: true, cls: 'rs-table' });
+  const cnt = (p) => inSrc.filter((e) => !p || e.prog === p).length;
+  const HINT = {
+    kr: 'Кадровий резерв: випускники зі статусом у програмі «Кадровий резерв», які працюють зараз і ще не на цільовій посаді (з урахуванням ручних змін).',
+    lh: 'Учасники Leader Hub зі статусом у програмі «Сертифікований» або «ІПР» потрапляють сюди автоматично і переходять у кадровий резерв, коли статус у програмі стане «Кадровий резерв».',
+    dev: 'Співробітники поза програмами Leader Hub, яких відмітили вручну як потенційних.',
+    all: 'HiPo — кадровий резерв і потенційні разом: хто працює зараз і може піти на посаду вище.',
+  };
+  root.append(card('pot-list', `🌱 HiPo · ${SRC.all.length}`, (HINT[src] || HINT.lh)
+    + (src === 'kr' ? ' Натисніть на рядок, щоб відкрити історію.' : ' ⚠️ — понад 12 місяців у потенційних (після завершення програми або від відмітки) і досі не призначений на посаду вище: вирішіть «Залишити» чи «Прибрати». HiPo у доступний кадровий резерв не входять. Натисніть на рядок, щоб відкрити історію.'),
     el('div', { class: 'filters-inline' }, ff('ПІБ працівника', searchBox(), 'wide'),
-      stale.length ? el('label', { class: 'stale-toggle' }, el('input', { type: 'checkbox', checked: state.potStale || null, onchange: (ev) => { state.potStale = ev.target.checked; render(); } }), el('span', { class: 'stale-mark' }), `Понад рік у потенційних: ${stale.length} — лише ці`) : null,
+      stale.length ? el('label', { class: 'stale-toggle' }, el('input', { type: 'checkbox', checked: state.potStale || null, onchange: (ev) => { state.potStale = ev.target.checked; render(); } }), `⚠️ Понад рік у потенційних: ${stale.length} — лише ці`) : null,
       el('button', { class: 'btn btn-primary btn-sm', style: 'margin-left:auto', text: '+ Додати потенційного', onclick: () => HOOKS.addPotential('LH1') })),
+    el('div', { class: 'seg-row' },
+      seg([['all', `Усі · ${SRC.all.length}`], ['kr', `Кадровий резерв · ${SRC.kr.length}`], ['lh', `Учасники LH · ${SRC.lh.length}`], ['dev', `Під розвиток · ${SRC.dev.length}`]], src, (v) => { state.potSrc = v; state.potStale = false; }),
+      // the post filter sits at the right edge
+      Object.assign(seg([['', `Усі · ${cnt('')}`], ['LH2', `Директор · ${cnt('LH2')}`], ['LH1', `Заступник · ${cnt('LH1')}`], ['TZ', `Товарознавець · ${cnt('TZ')}`]], state.potTo, (v) => { state.potTo = v; }), { style: 'margin-left:auto' })),
     box));
 
   // by region -> its stores, expanded in place (current place of work)
   root.append(potRegionTree(regs, pot));
+  // who left while in the reserve or among the potentials (moved here from «Кадровий резерв»)
+  root.append(renderGoneBlock());
 
 }
 
@@ -1406,7 +1550,7 @@ function fillFilters() {
   const ss = new Set(D.stores.filter((s) => !state.reg || s[0] === state.reg).map((s) => s[1]));
   D.parts.forEach((x) => { if (x.store && (!state.reg || x.reg === state.reg)) ss.add(x.store); });
   state.store = opt($('#f-store'), uniqSorted([...ss]), 'Усі магазини', state.store);
-  state.prog = opt($('#f-prog'), ['TZ', 'LH1', 'LH2'].filter((p) => D.parts.some((x) => x.prog === p)), 'Усі програми', state.prog);
+  state.prog = opt($('#f-prog'), ['LH2', 'LH1', 'TZ'].filter((p) => D.parts.some((x) => x.prog === p)), 'Усі програми', state.prog);
   [...$('#f-prog').options].forEach((o) => { if (o.value) o.textContent = PROG[o.value]; });
   const side = $('#f-reg-side');
   side.replaceChildren(...[...$('#f-reg').options].map((o) => o.cloneNode(true))); side.value = state.reg;
@@ -1429,11 +1573,15 @@ function render() {
 const SHELL = `
   <div class="lh-head">
     <div class="tabs lh-tabs" role="tablist">
-      <button class="tab-btn" role="tab" data-tab="reserve">🎓 Кадровий резерв</button>
+      <div class="lh-switch" role="group" aria-label="Кадровий резерв чи HiPo">
+        <button class="tab-btn" role="tab" data-tab="reserve">🎓 Кадровий резерв</button>
+        <span class="lh-switch-sep" aria-hidden="true"></span>
+        <button class="tab-btn" role="tab" data-tab="pot">🌱 HiPo</button>
+      </div>
+      <button class="tab-btn" role="tab" data-tab="lhb">📦 Leader Hub БЕК</button>
       <button class="tab-btn" role="tab" data-tab="lh1">🧭 Leader Hub 1.0</button>
       <button class="tab-btn" role="tab" data-tab="lh2">🚀 Leader Hub 2.0</button>
-      <button class="tab-btn" role="tab" data-tab="lhb">📦 Leader Hub БЕК</button>
-      <button class="tab-btn" role="tab" data-tab="pot">🌱 Потенційні</button>
+      <button class="tab-btn" role="tab" data-tab="lh3">🏔 Leader Hub 3.0</button>
     </div>
     <div class="lh-side">
       <div class="filter-field" id="ff-reg-side"><label for="f-reg-side">Регіон</label><select id="f-reg-side"></select></div>

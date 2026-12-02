@@ -14,10 +14,11 @@ Rules agreed with the team:
 """
 
 import datetime
+import json
 import re
 
-TARGET_RANK = {"TZ": 2, "LH1": 3, "LH2": 4}
-PROGRAMS = ("LH1", "LH2", "TZ")  # TZ — Leader Hub БЕК (back office -> товарознавець)
+TARGET_RANK = {"TZ": 2, "LH1": 3, "LH2": 4, "LH3": 5}
+PROGRAMS = ("LH1", "LH2", "TZ", "LH3")  # TZ — Leader Hub БЕК (back office -> товарознавець); LH3 — Leader Hub 3.0 (-> регіональний керівник)
 # programme statuses replaced by «Призначення» when the history shows the target post
 AUTO_APPOINTED_FROM = {"Сертифікований", "Кадровий резерв", "ІПР"}
 GRAD_STATUSES = {"Сертифікований", "Кадровий резерв", "ІПР", "Призначення"}
@@ -62,6 +63,10 @@ _POSITIONS = [
     ("іт-спеціаліст", "ІТ-спеціаліст", 1),
     ("іт спеціаліст", "ІТ-спеціаліст", 1),
     ("фахівець з іт", "ІТ-спеціаліст", 1),
+    # outside the stores — «Історія працівника (компанія)»
+    ("регіональний керівник", "Регіональний керівник", 5),
+    ('керівник групи "іт"', "Керівник групи ІТ", 1),
+    ("керівник групи іт", "Керівник групи ІТ", 1),
 ]
 
 # positions whose vacancies the ВП/ЗП KPI counts (rotations — same position,
@@ -131,7 +136,7 @@ def _days_between(a, b):
 # people / parts / apps / aps / leaves / stores — see static/js/reserve.js).
 # ---------------------------------------------------------------------------
 
-GROUP_BY_RANK = {2: "Товарознавець", 3: "Заступник", 4: "Директор"}
+GROUP_BY_RANK = {2: "Товарознавець", 3: "Заступник", 4: "Директор", 5: "Регіональний керівник"}
 GROUP_PROGRAM = {"Товарознавець": "TZ", "Заступник": "LH1", "Директор": "LH2"}
 VACANCY_GROUP_BY_RANK = {2: "Товарознавець", 3: "Заступник", 4: "Директор"}
 APPOINTMENTS_SINCE = "2024-01-01"
@@ -153,10 +158,23 @@ def lh_dataset(conn, today=None):
 
     stream_start = {(r["program"], r["year"]): r["date_start"]
                     for r in conn.execute("SELECT program, year, date_start FROM lh_streams WHERE date_start IS NOT NULL")}
+    company = _Company(conn)
+    # the date of the store history export: rows ending before it have ended
+    history_end = max((rows[-1]["date_start"] or "" for rows in history.values() if rows), default=today)
     # participants -> person ids (tab when matched, else a per-row id)
     parts, people, grad_since = [], {}, {}
+    funnel = []  # Leader Hub 3.0: everyone from the file with selection / check-point results
     for p in conn.execute("SELECT * FROM lh_participants ORDER BY year, program, name").fetchall():
         p = dict(p)
+        if p.get("stages"):
+            try:
+                st = json.loads(p["stages"])
+            except ValueError:
+                st = {}
+            funnel.append({"prog": p["program"], "year": p["year"], "name": p["name"], "reg": p["region"],
+                           "store": p["store"], "status": p["status"], "st": st})
+            if st.get("sel") == "fail":
+                continue
         tab = (p["tab"] or "").strip() or None
         matched = None
         if tab and tab in history:
@@ -165,9 +183,15 @@ def lh_dataset(conn, today=None):
             tab, matched = names.match(p["name"], p["year"], p["store"])
         pid = tab if matched else f"p{p['id']}"
         if pid not in people:
-            people[pid] = _person(pid, tab, p["name"], history.get(tab) if matched else None, region_of, today)
+            people[pid] = _chained_person(pid, tab, p["name"], history if matched else {}, names, region_of, today)
             people[pid]["matchedBy"] = matched
         person = people[pid]
+        # Leader Hub 3.0: regional / office posts come from the company history
+        if p["program"] == "LH3" and not person.get("companyChecked"):
+            company.enrich(person, tab if matched else None, p["name"], today)
+        # other programmes: only «still works in the company» (for retention)
+        if not person.get("companyMarked"):
+            company.mark(person, tab if matched else None, p["name"], today)
         # results count from the stream start (1 January when the dates are unknown)
         since = stream_start.get((p["program"], p["year"])) or f"{p['year']}-01-01"
         target = TARGET_RANK.get(p["program"], 3)
@@ -220,6 +244,17 @@ def lh_dataset(conn, today=None):
                                  "rf": region_of.get(prev["store"]), "sf": prev["store"],
                                  "rt": region_of.get(r["store"]), "stt": r["store"], "g": lh})
             prev = r
+        # the store history just ends (no «Звільнений», no next post): the person left
+        # the store network — to the office / a region, or was dismissed. The post
+        # becomes vacant the day after; the reason comes from the company history.
+        last = rows[-1] if rows else None
+        if last and last["status"] != "Звільнений" and (last["date_end"] or "9999") < history_end:
+            _, lrank = position_info(last["position"])
+            lgroup = VACANCY_GROUP_BY_RANK.get(lrank)
+            gone_on = _next_day(last["date_end"])
+            if lgroup and gone_on and gone_on >= leaves_since:
+                leaves.append({"d": gone_on, "grp": lgroup, "r": region_of.get(last["store"]), "s": last["store"],
+                               "kind": company.left_as(tab, gone_on), "n": last["name"]})
 
     # statuses set by hand; "Потенційний" may be someone outside the programmes
     rstatus = {}
@@ -228,15 +263,130 @@ def lh_dataset(conn, today=None):
         if pid not in people:
             if pid not in history:
                 continue
-            people[pid] = _person(pid, pid, None, history[pid], region_of, today)
+            people[pid] = _chained_person(pid, pid, None, history, names, region_of, today)
             people[pid]["matchedBy"] = "tab"
         rstatus[f"{pid}|{r['program']}"] = {"status": r["status"], "note": r["note"] or "", "at": r["updated_at"], "by": r["updated_by"] or ""}
 
     rnotes = {f"{r['pid']}|{r['program']}": {"note": r["note"], "at": r["updated_at"], "by": r["updated_by"] or ""}
               for r in conn.execute("SELECT pid, program, note, updated_at, updated_by FROM reserve_notes")}
     stores = [[r["region"], r["store"]] for r in conn.execute("SELECT region, store FROM store_regions ORDER BY region, store")]
-    return {"today": today, "people": people, "parts": parts, "apps": apps, "aps": aps, "leaves": leaves,
+    return {"today": today, "people": people, "parts": parts, "funnel": funnel, "apps": apps, "aps": aps, "leaves": leaves,
             "stores": stores, "rstatus": rstatus, "rnotes": rnotes}
+
+
+def _next_day(d):
+    try:
+        return (datetime.date.fromisoformat(d[:10]) + datetime.timedelta(days=1)).isoformat()
+    except (TypeError, ValueError):
+        return None
+
+
+def _extend_tenure(person, rows, today):
+    """Add to the tenure the days worked per the company history after the store
+    history ends (moved to the office / a region)."""
+    after = person.get("last_date") or ""
+    extra = [{"status": r["status"], "date_start": r["date_start"], "date_end": r["date_end"]} for r in rows
+             if (r["date_start"] or "") > after]
+    if extra:
+        days, _ = _tenure(extra, today)
+        person["tenure_days"] = (person.get("tenure_days") or 0) + days
+
+
+class _Company:
+    """«Історія працівника (компанія)»: rows by tab number and by full name."""
+
+    def __init__(self, conn):
+        self.by_tab, self.by_name = {}, {}
+        try:
+            rows = conn.execute("SELECT tab, name, position, dept, unit, status, date_start, date_end FROM company_history "
+                                "ORDER BY tab, date_start").fetchall()
+        except Exception:  # noqa: BLE001 — an old DB without the table
+            rows = []
+        for r in rows:
+            self.by_tab.setdefault(r["tab"], []).append(dict(r))
+        for tab, rs in self.by_tab.items():
+            self.by_name.setdefault(match_key(rs[-1]["name"]), set()).add(tab)
+
+    def _find(self, tab, name):
+        if tab and tab in self.by_tab:
+            return self.by_tab[tab]
+        key = match_key(name)
+        tabs = self.by_name.get(key)
+        words = key.split()
+        if not tabs and len(words) == 2:  # «Музика Назар» — surname + first name, unique
+            tabs = set().union(*(t for k, t in self.by_name.items() if k.split()[:2] == words))
+        if not tabs and len(words) >= 2:  # one-letter typo in the first name («Назарів» / «Назарій»)
+            tabs = set().union(*(t for k, t in self.by_name.items()
+                                 if k.split()[:1] == words[:1] and len(k.split()) > 1 and _one_edit_apart(k.split()[1], words[1])))
+        if tabs and len(tabs) == 1:
+            return self.by_tab[next(iter(tabs))]
+        return None
+
+    def left_as(self, tab, on):
+        """Why someone left the store network on `on`: «Перехід поза магазини» when the
+        company history shows a post outside the stores from then, else «Звільнення»."""
+        for r in self.by_tab.get(tab) or []:
+            if (r["date_end"] or "") >= on and r["status"] != "Звільнений" and str(r["unit"] or "") != "Магазини":
+                return "Перехід поза магазини"
+        return "Звільнення"
+
+    def mark(self, person, tab, name, today):
+        """person["company"] = the latest company record where it is newer than the
+        store history: {work, pos, place, d}. Retention counts «works» from it too;
+        the reserve keeps the store history."""
+        person["companyMarked"] = True
+        if person.get("source") == "company":  # Leader Hub 3.0: already merged
+            return
+        rows = self._find(tab or person.get("tab"), person.get("name") or name)
+        if not rows:
+            return
+        last = rows[-1]
+        if person.get("work") is not None and (person.get("last_date") or "") >= (last["date_start"] or ""):
+            return
+        work = last["status"] != "Звільнений" and (last["date_end"] or "") >= today
+        held = rows[-2] if last["status"] == "Звільнений" and len(rows) > 1 else last
+        m = re.search(r"регіональний керівник\s+(.+?)\s+регіон", str(held["position"] or ""), re.I)
+        # mobilized: still employed, but not working now — not counted as «працює»
+        mobilized = "мобіліз" in str(last["dept"] or "").lower()
+        _extend_tenure(person, rows, today)
+        person["company"] = {"work": work and not mobilized, "mobilized": mobilized and work,
+                             "pos": position_info(held["position"])[0], "d": last["date_start"],
+                             "place": m.group(1) + " регіон" if m else (held["dept"] or held["unit"] or "")}
+
+    def enrich(self, person, tab, name, today):
+        """Where the company history is newer than the store one: the current post /
+        place, working or not, and the step up to a regional post as an event."""
+        person["companyChecked"] = True
+        rows = self._find(tab or person.get("tab"), person.get("name") or name)
+        if not rows:
+            return
+        last = rows[-1]
+        if person.get("work") is not None and (person.get("last_date") or "") >= (last["date_start"] or ""):
+            return
+        unknown = person.get("work") is None  # not in the store history at all
+        _extend_tenure(person, rows, today)
+        pos, rank = position_info(last["position"])
+        work = last["status"] != "Звільнений" and (last["date_end"] or "") >= today
+        held = rows[-2] if last["status"] == "Звільнений" and len(rows) > 1 else last
+        m = re.search(r"регіональний керівник\s+(.+?)\s+регіон", str(held["position"] or ""), re.I)
+        place = m.group(1) + " регіон" if m else (held["dept"] or held["unit"] or None)
+        prev = None
+        for r in rows:  # first step up to a regional post
+            rpos, rrank = position_info(r["position"])
+            if rrank >= 5 and (prev is None or prev[1] < 5) and r["status"] != "Звільнений":
+                person["ev"].append({"d": r["date_start"], "frm": prev[0] if prev else None, "to": rpos, "mv": "up",
+                                     "rank_to": rrank, "store_fr": None, "store_to": place})
+            if r["status"] != "Звільнений":
+                prev = (rpos, rrank)
+        person.update(work=work, cur_pos=pos if work else person.get("cur_pos"), cur_rank=rank if work else person.get("cur_rank", 0),
+                      cur_store=place if work else person.get("cur_store"), cur_reg=(m.group(1) if m else None) if work else person.get("cur_reg"),
+                      max_rank=max(person.get("max_rank", 0), rank), source="company",
+                      dismissed=last["date_start"] if last["status"] == "Звільнений" else None,
+                      last_pos=position_info(held["position"])[0], last_store=place)
+        if not person.get("tab"):
+            person["tab"] = last["tab"]
+        if unknown:  # the full name from the company history
+            person["name"] = last["name"] or person.get("name")
 
 
 _LATIN_TO_CYR = str.maketrans("aceiopxyk", "асеіорхук")
@@ -313,6 +463,29 @@ class _NameIndex:
             return None, None
         return self._pick(tabs, year, store), how
 
+    def chain(self, tab):
+        """Tab numbers of one person across dismissal and rehire: a rehired
+        person gets a new tab number. A record with exactly the same full name
+        that starts on or after the dismissal continues the history.
+        -> [tab, ...] oldest first."""
+        rows = self.history.get(tab)
+        if not rows:
+            return [tab]
+        key = match_key(rows[-1]["name"])
+        same = (self.exact.get(key) or set()) - {tab}
+        out = [tab]
+        while same:  # forward: dismissed -> the next record
+            last = self.history[out[-1]][-1]
+            if last["status"] != "Звільнений":
+                break
+            nxt = [t for t in same if (self.history[t][0]["date_start"] or "") >= (last["date_start"] or "9999")]
+            if not nxt:
+                break
+            t = min(nxt, key=lambda t: self.history[t][0]["date_start"])
+            out.append(t)
+            same.discard(t)
+        return out
+
     def _pick(self, tabs, year, store):
         tabs = sorted(tabs)
         if len(tabs) > 1:
@@ -326,6 +499,17 @@ class _NameIndex:
             tabs = here or tabs
         # still several: the latest employment
         return max(tabs, key=lambda t: self.history[t][0]["date_start"] or "")
+
+
+def _chained_person(pid, tab, name, history, names, region_of, today):
+    """_person over all the person's tab numbers (see _NameIndex.chain)."""
+    if tab not in history:
+        return _person(pid, tab, name, None, region_of, today)
+    tabs = names.chain(tab)
+    person = _person(pid, tab, name, [r for t in tabs for r in history[t]], region_of, today)
+    if len(tabs) > 1:
+        person["tabs"] = tabs
+    return person
 
 
 def _person(pid, tab, name, rows, region_of, today):
@@ -355,17 +539,50 @@ def _person(pid, tab, name, rows, region_of, today):
     # dismissal: the last row is the "Звільнений" event; the post held is the row before it
     dismissed_on = last["date_start"] if last["status"] == "Звільнений" else None
     held = rows[-2] if dismissed_on and len(rows) > 1 else last
+    tenure_days, spells = _tenure(rows, today)
+    periods, prev_row = [], None  # each employment: hire, dismissal, tab number
+    for r in rows:
+        if r["status"] == "Звільнений":
+            if periods and not periods[-1]["fired"]:
+                held_row = prev_row or r
+                periods[-1].update(fired=r["date_start"], pos=position_info(held_row["position"])[0], store=held_row["store"])
+        elif not periods or periods[-1]["fired"]:
+            periods.append({"hire": r["date_start"], "fired": None, "tab": r.get("tab"), "pos": None, "store": None,
+                            "pos_in": position_info(r["position"])[0], "store_in": r["store"]})
+        prev_row = r
     return {"id": pid, "name": last["name"] or name, "tab": tab, "work": work, "cur_pos": cur_pos, "cur_rank": cur_rank,
             "cur_store": last["store"], "cur_reg": region_of.get(last["store"]), "hire": hire, "ev": ev,
             "max_rank": max_rank, "demoted": demoted, "dismissed": dismissed_on,
-            "last_pos": position_info(held["position"])[0], "last_store": held["store"]}
+            "last_pos": position_info(held["position"])[0], "last_store": held["store"],
+            "last_reg": region_of.get(held["store"]),
+            "tenure_days": tenure_days, "spells": spells, "periods": periods, "last_date": last["date_start"]}
+
+
+def _tenure(rows, today):
+    """Total days worked in the company (all employments, rows up to today)
+    and the number of employments. The history rows follow each other; a
+    «Звільнений» row starts the gap until the next hire."""
+    days, spells, inside = 0, 0, False
+    for r in rows:
+        if r["status"] == "Звільнений":
+            inside = False
+            continue
+        if not inside:
+            spells += 1
+            inside = True
+        start, end = r["date_start"], min(r["date_end"] or today, today)
+        if start and end >= start:
+            days += (datetime.date.fromisoformat(end[:10]) - datetime.date.fromisoformat(start[:10])).days + 1
+    return days, spells
 
 
 def program_code(value):
-    """Programme from a file / request: «LH 1.0», «LH2», «LH БЕК» / «LHB» / «TZ»."""
+    """Programme from a file / request: «LH 1.0», «LH2», «LH 3.0», «LH БЕК» / «LHB» / «TZ»."""
     v = str(value or "").upper().replace(" ", "").replace(".0", "")
     if v in PROGRAMS:
         return v
+    if "3" in v:
+        return "LH3"
     if "БЕК" in v or "BEK" in v or "BACK" in v or v in ("LHB", "LHБ"):
         return "TZ"
     return "LH2" if "2" in v else "LH1"

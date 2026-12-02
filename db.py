@@ -101,7 +101,7 @@ CREATE INDEX IF NOT EXISTS idx_trainees_month ON trainees(year, month);
 -- in chunks into the staging table, then swapped in — see app.py).
 CREATE TABLE IF NOT EXISTS lh_participants (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    program TEXT NOT NULL,          -- LH1 / LH2
+    program TEXT NOT NULL,          -- LH1 / LH2 / TZ / LH3
     year INTEGER NOT NULL,
     tab TEXT,
     name TEXT NOT NULL,
@@ -223,6 +223,15 @@ CREATE TABLE IF NOT EXISTS employee_history (
 CREATE INDEX IF NOT EXISTS idx_employee_history_tab ON employee_history(tab);
 CREATE TABLE IF NOT EXISTS employee_history_staging (
     tab TEXT NOT NULL, name TEXT, position TEXT, store TEXT, status TEXT, date_start TEXT, date_end TEXT
+);
+-- «Історія працівника (компанія)»: the whole company (office, regions, IT…);
+-- only fills in what the store history lacks (posts outside the stores)
+CREATE TABLE IF NOT EXISTS company_history (
+    tab TEXT NOT NULL, name TEXT, position TEXT, dept TEXT, unit TEXT, status TEXT, date_start TEXT, date_end TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_company_history_tab ON company_history(tab);
+CREATE TABLE IF NOT EXISTS company_history_staging (
+    tab TEXT NOT NULL, name TEXT, position TEXT, dept TEXT, unit TEXT, status TEXT, date_start TEXT, date_end TEXT
 );
 CREATE TABLE IF NOT EXISTS data_uploads (
     kind TEXT PRIMARY KEY,
@@ -466,6 +475,10 @@ def init_db():
     crit_cols = [r["name"] for r in conn.execute("PRAGMA table_info(category_criteria)").fetchall()]
     if crit_cols and "rules_json" not in crit_cols:
         conn.execute("ALTER TABLE category_criteria ADD COLUMN rules_json TEXT")
+    # Leader Hub 3.0: selection / check-point results per participant (JSON)
+    lh_cols = [r["name"] for r in conn.execute("PRAGMA table_info(lh_participants)").fetchall()]
+    if lh_cols and "stages" not in lh_cols:
+        conn.execute("ALTER TABLE lh_participants ADD COLUMN stages TEXT")
     trainee_cols = [r["name"] for r in conn.execute("PRAGMA table_info(trainees)").fetchall()]
     if trainee_cols and "success" not in trainee_cols:
         conn.execute("ALTER TABLE trainees ADD COLUMN success INTEGER")

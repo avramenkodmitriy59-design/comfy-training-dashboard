@@ -537,6 +537,12 @@ table.data-table tr.row-clickable:hover td { background: #f0f2f5; }
    to .lh-root so they don't touch the rest of the dashboard. */
 .lh-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .lh-root .tabs.lh-tabs { margin-bottom: 0; }
+/* «Кадровий резерв | HiPo» — a switch (white track, the chosen side grey), then the programmes */
+.lh-root .lh-tabs { align-items: center; }
+.lh-root .lh-switch { display: flex; align-items: stretch; background: var(--color-card); border-radius: 12px; padding: 3px; margin-right: 6px; }
+.lh-root .lh-switch .tab-btn { color: var(--color-graphite-dark); padding: 7px 16px; }
+.lh-root .lh-switch .tab-btn.active { background: #eceef1; box-shadow: none; }
+.lh-root .lh-switch-sep { width: 1px; margin: 6px 3px; background: var(--color-border); }
 .lh-root .filter-field.wide { flex: 2 1 240px; }
 .lh-root .filter-field.narrow { flex: 0 1 auto; }
 .lh-root .tabs.small { margin: 0; padding: 3px; }
@@ -629,6 +635,7 @@ table.data-table tr.row-clickable:hover td { background: #f0f2f5; }
 .tip[hidden] { display: none; }
 .tip b { font-weight: 600; } .tip .muted { color: #c3c6cc; } .tip-f { color: #ffd2bc; }
 .tip-names { columns: 2; column-gap: 14px; } .tip-names div { break-inside: avoid; }
+.tip-grid { display: grid; grid-template-columns: auto auto; gap: 2px 12px; border-top: 1px solid rgba(255,255,255,.15); padding-top: 4px; margin-top: 4px; }
 .tip-prog { border-top: 1px solid rgba(255,255,255,.15); padding-top: 4px; }
 /* person card timeline */
 .mt { margin-top: 16px; font-size: 15px; }
@@ -669,13 +676,12 @@ table.data-table tr.row-clickable:hover td { background: #f0f2f5; }
 /* Кадровий резерв: one column per post (need on top, available below) */
 .lh-root .kpi-grid.kpi-cols { align-items: stretch; }
 .lh-root .kpi-col { display: grid; grid-template-rows: 1fr 1fr; gap: 12px; min-width: 0; }
-@media (max-width: 960px) { .lh-root .kpi-grid.kpi-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 600px) { .lh-root .kpi-grid.kpi-cols { grid-template-columns: minmax(0, 1fr); } }
+/* three posts side by side; on a narrow screen one under another (no 2 + 1) */
+@media (max-width: 760px) { .lh-root .kpi-grid.kpi-cols { grid-template-columns: minmax(0, 1fr); } }
 
 /* Потенційні: more than a year without a decision */
-.data-table tr.row-stale td { background: rgba(255, 196, 0, 0.18); }
 .stale-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
-.stale-mark { width: 12px; height: 12px; border-radius: 3px; background: rgba(255, 196, 0, 0.55); }
+.stale-ico { cursor: help; }
 .btn-pair { display: inline-flex; gap: 6px; white-space: nowrap; }
 
 /* «Доступно на …»: reserve | potentials in one tile */
@@ -820,10 +826,38 @@ select:not(.st-sel):not(.lh-status):focus, .search-input:focus, input[type="text
 .lh-root .pot-groups { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 20px; }
 .lh-root .pot-group { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; padding: 10px; border-radius: var(--radius-md); background: var(--color-card); box-shadow: var(--shadow-card); }
 .lh-root .pot-group .kpi-tile { background: var(--color-bg, #f4f5f7); box-shadow: none; }
+/* «Покриття вакансій HiPo»: the post on top, a thin bar of reasons at the bottom */
+.lh-root .cov-head { font-size: 13px; color: var(--color-muted); margin-bottom: 4px; }
+.lh-root .cov-tile { cursor: pointer; }
+.lh-root .cov-tile:hover .cov-head, .lh-root .cov-tile:focus-visible .cov-head { color: var(--color-text); text-decoration: underline; }
+.lh-root .cov-tile:focus-visible { outline: 2px solid var(--color-primary, #4caf50); outline-offset: 2px; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; vertical-align: 0; }
+/* «Кадровий резерв» top: post card with two grey tiles on one grid (no staircase) */
+.lh-root .res-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px; border-radius: var(--radius-md); background: var(--color-card); box-shadow: var(--shadow-card); }
+.lh-root .res-group-title { grid-column: 1 / -1; font-family: var(--font-heading); font-size: 16px; color: var(--color-graphite-dark); padding: 2px 4px 0; }
+.lh-root .rt-tile { display: grid; grid-template-rows: auto 1fr; gap: 8px; padding: 14px 16px; border-radius: 12px; background: var(--color-bg, #f4f5f7); min-width: 0; }
+.lh-root .rt-head { font-size: 13px; color: var(--color-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lh-root .rt-vals { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
+.lh-root .rt-vals.two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.lh-root .rt-vals.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.lh-root .rt-vals.two .rt-cell + .rt-cell, .lh-root .rt-vals.three .rt-cell + .rt-cell { padding-left: 12px; border-left: 1px solid var(--color-border); }
+.lh-root .cov-tile.rt-tile { background: var(--color-bg, #f4f5f7); }
+.lh-root .rt-cell { all: unset; display: block; position: relative; min-width: 0; }
+.lh-root .rt-click { cursor: pointer; }
+.lh-root .rt-val { font-family: var(--font-heading); font-size: 26px; line-height: 1.1; color: var(--color-graphite-dark); }
+.lh-root .rt-val.v-red { color: var(--color-red); }
+.lh-root .rt-lab { font-size: 13px; line-height: 1.3; color: var(--color-muted); margin-top: 4px; }
+.lh-root .rt-cell.rt-click:hover .rt-lab, .lh-root .rt-cell.rt-click:focus-visible .rt-lab { color: var(--color-text); text-decoration: underline; }
+.lh-root .rt-cell:focus-visible { outline: 2px solid var(--color-primary, #4caf50); outline-offset: 2px; border-radius: 6px; }
+.lh-root .rt-cell .gone-badge { top: 0; right: 0; font-size: 13px; padding: 2px 8px; }
 @media (max-width: 1100px) { .lh-root .pot-groups { grid-template-columns: minmax(0, 1fr); } }
 
 /* «Порівняння потоків»: table left, the chart right */
-.lh-root .cohort-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+.lh-root .cohort-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: stretch; }
+/* the table as tall as the chart beside it: rows share the height */
+.lh-root .cohort-table { display: flex; flex-direction: column; }
+.lh-root .cohort-table .table-scroll { flex: 1; }
+.lh-root .cohort-table .data-table { height: 100%; }
 @media (max-width: 1000px) { .lh-root .cohort-grid { grid-template-columns: minmax(0, 1fr); } }
 .lh-root .line-chart .lc-axis, .lh-root .line-chart .lc-cat { font-size: 12px; fill: var(--color-muted); }
 .lh-root .line-chart .lc-cat { fill: var(--color-graphite-dark); font-weight: 600; }
@@ -839,3 +873,15 @@ select:not(.st-sel):not(.lh-status):focus, .search-input:focus, input[type="text
 .lh-root .data-table tr.row-gone td { background: rgba(229, 52, 42, .06); }
 .lh-root .kpi-half { position: relative; }
 .lh-root .kpi-half .gone-badge { top: 4px; right: 8px; font-size: 13px; padding: 2px 8px; }
+
+/* Leader Hub 3.0: stage funnel */
+.lh-root .fn { display: grid; gap: 8px; }
+.lh-root .fn-row { display: grid; grid-template-columns: 170px minmax(0, 1fr) 60px 44px; align-items: center; gap: 12px; cursor: pointer; padding: 2px 0; border-radius: 8px; }
+.lh-root .fn-row:hover .fn-label, .lh-root .fn-row:focus-visible .fn-label { text-decoration: underline; }
+.lh-root .fn-label { font-size: 14px; color: var(--color-graphite-dark); }
+.lh-root .fn-track { height: 28px; border-radius: 8px; background: var(--color-bg, #f4f5f7); overflow: hidden; }
+.lh-root .fn-bar { height: 100%; border-radius: 8px; background: var(--color-green); display: flex; align-items: center; justify-content: flex-end; padding-right: 8px; box-sizing: border-box; color: #fff; font-weight: 600; font-size: 13px; }
+.lh-root .fn-bar.fn-last { background: var(--color-green-dark, #2f7d16); }
+.lh-root .fn-pct { font-size: 13px; color: var(--color-muted); text-align: right; }
+.lh-root .fn-lost { font-size: 13px; color: var(--color-red); text-align: right; }
+@media (max-width: 600px) { .lh-root .fn-row { grid-template-columns: 110px minmax(0, 1fr) 48px 36px; } }

@@ -433,8 +433,8 @@ def access_rule_delete(rule_id):
 # request (and the response / what was there before). Only successful
 # requests are logged; login, logout and Feed auto-sync log themselves.
 
-RESERVE_FOR = {"LH1": "на Заступника", "LH2": "на Директора", "TZ": "на Товарознавця"}
-PROG_NAME = {"LH1": "LH 1.0", "LH2": "LH 2.0", "TZ": "LH БЕК"}
+RESERVE_FOR = {"LH1": "на Заступника", "LH2": "на Директора", "TZ": "на Товарознавця", "LH3": "на Регіонального керівника"}
+PROG_NAME = {"LH1": "LH 1.0", "LH2": "LH 2.0", "TZ": "LH БЕК", "LH3": "LH 3.0"}
 
 
 def _person(conn, pid):
@@ -516,7 +516,9 @@ def _upload_name(d):
 AUDIT = {
     "upload": lambda d, b, r: ("Завантаження", "Завантажив звіт",
         f"{_upload_name(d)}{' · ' + r.get('streamKey') if d.get('streamType') == 'attestation' else ''} · {d.get('label', '')} · {r.get('rowsCount', 0)} рядків"),
-    "upload_employee_history": lambda d, b, r: ("Завантаження", "Завантажив «Історію працівника»", f"{r.get('total', '')} рядків")
+    "upload_employee_history": lambda d, b, r: ("Завантаження", "Завантажив «Історію працівника»", f"{r.get('total', '')} рядків"),
+    "upload_company_history": lambda d, b, r: ("Завантаження", "Завантажив «Історію працівника (компанія)»", f"{r.get('total', '')} рядків")
+    if r.get("total") else None
         if int(d.get("part") or 0) >= int(d.get("parts") or 1) - 1 else None,
     "upload_lh_participants": lambda d, b, r: ("Завантаження", "Завантажив учасників Leader Hub",
         f"{r.get('participants')} учасників, {r.get('stores')} магазинів"),
@@ -879,6 +881,7 @@ def _feed_manual_run(client, job_id, year, quarter, period, reports, label, who)
         result = run_feed_sync(client, year, quarter, period, reports)
         if not result["saved"] and not result["skipped"]:
             _job_finish(job_id, "error", {"error": f"У Feed немає атестаційних занять за {label}"})
+            audit("Feed", "Оновив з Feed вручну", f"{label}: немає даних", who=who or {})
             return
         _job_finish(job_id, "done", {"ok": True, **result})
         detail = f"{result['label']}: збережено {len(result['saved'])}"
@@ -887,6 +890,7 @@ def _feed_manual_run(client, job_id, year, quarter, period, reports, label, who)
         audit("Feed", "Оновив з Feed вручну", detail, who=who or {})
     except Exception as e:  # noqa: BLE001 — reported to the page through the job
         _job_finish(job_id, "error", {"error": str(e)[:300]})
+        audit("Feed", "Оновив з Feed вручну", f"{label}: помилка – {str(e)[:200]}", who=who or {})
 
 
 @app.get("/api/feed-job/<int:job_id>")
@@ -1168,7 +1172,8 @@ def feed_auto_status():
         last, n = _feed_auto_last(conn)
     finally:
         conn.close()
-    return jsonify({"running": _job_running("auto"), "lastAt": last, "lastSaved": n})
+    # any Feed job (manual too) counts: the note next to the name shows it
+    return jsonify({"running": _job_running(), "lastAt": last, "lastSaved": n})
 
 
 # ---------- Кадровий резерв (Leader Hub) ----------
@@ -1209,10 +1214,16 @@ def upload_lh_participants():
             continue
         tab = str(r.get("tab") or "").strip()
         tab = tab[:-2] if tab.endswith(".0") else tab
+        status, passed1 = str(r.get("status") or "").strip(), str(r.get("passed1") or "").strip().lower() in ("так", "true", "1", "yes")
+        stages = r.get("stages") if isinstance(r.get("stages"), dict) else None
+        if stages:
+            stages = {k: _stage_value(stages.get(k)) for k in ("sel", "kt1", "kt2", "kt3")}
+            status = _lh3_status(status, stages)
+            passed1 = stages["kt1"] == "pass"
         clean.append((prog, year, tab or None, name, str(r.get("region") or "").strip(),
                       str(r.get("store") or "").strip(), str(r.get("position") or "").strip(),
-                      num(r.get("test")), num(r.get("dz")), str(r.get("status") or "").strip(),
-                      1 if str(r.get("passed1") or "").strip().lower() in ("так", "true", "1", "yes") else 0))
+                      num(r.get("test")), num(r.get("dz")), status, 1 if passed1 else 0,
+                      json.dumps(stages, ensure_ascii=False) if stages else None))
     if not clean:
         return jsonify({"error": "Не вдалося розпізнати жодного учасника (потрібні Програма, Потік, ПІБ)"}), 400
     conn = db.get_db()
@@ -1224,8 +1235,8 @@ def upload_lh_participants():
             conn.execute("DELETE FROM lh_participants WHERE program = ? AND year = ?", (prog, year))
             conn.execute("INSERT OR IGNORE INTO lh_streams (program, year) VALUES (?, ?)", (prog, year))
         conn.executemany(
-            "INSERT INTO lh_participants (program, year, tab, name, region, store, position, test, dz, status, passed1) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)", clean,
+            "INSERT INTO lh_participants (program, year, tab, name, region, store, position, test, dz, status, passed1, stages) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", clean,
         )
         # optional «Потоки» sheet: stream dates
         for st in data.get("streams") or []:
@@ -1252,6 +1263,35 @@ def upload_lh_participants():
     finally:
         conn.close()
     return jsonify({"ok": True, "participants": len(clean), "stores": len(stores)})
+
+
+def _stage_value(v):
+    """«✅ Пройшов/ла» -> pass, «❌ Не пройшов/ла» -> fail, «—» / empty -> ''."""
+    t = str(v or "").strip().lower()
+    if not t or t in ("—", "-", "–"):
+        return ""
+    if "не пройш" in t or "❌" in t:
+        return "fail"
+    if "пройш" in t or "✅" in t:
+        return "pass"
+    return t if t in ("pass", "fail") else ""
+
+
+def _lh3_status(final, st):
+    """Leader Hub 3.0 status: the final one from the file; without it — from the
+    stages (failed the selection / a check-point, or still in progress)."""
+    f = final.strip()
+    if f:
+        low = f.lower()
+        for known in reserve.PROGRAM_STATUSES:
+            if known.lower() == low:
+                return known
+        return {"кадровий резерв": "Кадровий резерв", "іпр": "ІПР", "призначення": "Призначення"}.get(low, f)
+    if st.get("sel") == "fail":
+        return "Не пройшов відбір"
+    if "fail" in (st.get("kt1"), st.get("kt2"), st.get("kt3")):
+        return "Не пройшов навчання"
+    return "Навчається"
 
 
 @app.post("/api/upload-employee-history")
@@ -1286,6 +1326,44 @@ def upload_employee_history():
     except ValueError:
         conn.rollback()
         return jsonify({"error": "У файлі історії не знайдено жодного рядка"}), 400
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return jsonify({"ok": True, "part": part, "total": total})
+
+
+@app.post("/api/upload-company-history")
+def upload_company_history():
+    """«Історія працівника (компанія)» — the whole-company export, sent in parts
+    like the store history. rows: [tab, name, position, dept, unit, status, date_start, date_end]."""
+    data = request.get_json(silent=True) or {}
+    rows = data.get("rows") or []
+    part, parts = int(data.get("part") or 0), int(data.get("parts") or 1)
+    conn = db.get_db()
+    try:
+        conn.execute("BEGIN")
+        if part == 0:
+            conn.execute("DELETE FROM company_history_staging")
+        conn.executemany(
+            "INSERT INTO company_history_staging (tab, name, position, dept, unit, status, date_start, date_end) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            [tuple(str(x or "").strip() for x in r[:8]) for r in rows if len(r) >= 8 and str(r[0] or "").strip()],
+        )
+        total = None
+        if part == parts - 1:
+            total = conn.execute("SELECT COUNT(*) FROM company_history_staging").fetchone()[0]
+            if not total:
+                raise ValueError("empty history")
+            conn.execute("DELETE FROM company_history")
+            conn.execute("INSERT INTO company_history SELECT * FROM company_history_staging")
+            conn.execute("DELETE FROM company_history_staging")
+            _mark_upload(conn, "company_history", total)
+        conn.commit()
+    except ValueError:
+        conn.rollback()
+        return jsonify({"error": "У файлі історії компанії не знайдено жодного рядка"}), 400
     except Exception:
         conn.rollback()
         raise
