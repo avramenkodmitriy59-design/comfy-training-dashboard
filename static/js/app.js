@@ -736,12 +736,13 @@ function emptyUnitHtml() {
   const lv = LEVEL_OF[state.tab];
   return `<div class="empty-state"><h2>${LEVEL_NAME[lv]} · ${UNIT_SUB[state.unit]}</h2><p>${LEVEL_DESC[lv] || ''}</p><p class="muted">Дані ще не підключені.</p></div>`;
 }
-// the КЦ training team (roles kc / kc_lead): the КЦ part only
+// the КЦ training team (roles kc / kc_lead): the КЦ + the other directions, view only
 const KC_ROLES = ['kc', 'kc_lead'];
 const isKcTeam = () => KC_ROLES.includes(state.role);
 // «HR КЦ»: the КЦ reports (no KPI) + potentials / comments in the КЦ reserve
 const KC_VIEW_ROLES = [...KC_ROLES, 'hr_kc'];
-const isKcOnly = () => KC_VIEW_ROLES.includes(state.role);
+const isKcOnly = () => state.role === 'hr_kc';
+const canEditKc = () => !!(state.sessionData && state.sessionData.kcEdit); // admins only look at the КЦ
 const RL = (plural) => (isKc() ? (plural ? 'відділами' : 'Відділ') : (plural ? 'регіонами' : 'Регіон'));
 const SL = (plural) => (isKc() ? (plural ? 'групами' : 'Група') : (plural ? 'магазинами' : 'Магазин'));
 // КЦ: «Компанія» and «Блок» over the departments (the customer's scheme);
@@ -764,9 +765,9 @@ function kcStoresParam() {
 }
 const unitCol = (c) => (c.key === 'region' ? { ...c, label: RL() } : c.key === 'store' ? { ...c, label: SL() } : c);
 function loadUnit(data) {
-  let u = 'retail';
-  try { u = sessionStorage.getItem('dashUnit') || 'retail'; } catch { /* storage blocked */ }
-  state.unit = KC_VIEW_ROLES.includes(data.role) ? 'kc' : data.kcAccess && UNIT_SUB[u] ? u : 'retail';
+  let u = KC_ROLES.includes(data.role) ? 'kc' : 'retail';
+  try { u = sessionStorage.getItem('dashUnit') || u; } catch { /* storage blocked */ }
+  state.unit = data.role === 'hr_kc' ? 'kc' : data.kcAccess && UNIT_SUB[u] ? u : 'retail';
 }
 function renderUnitSwitch(owner) {
   const box = document.getElementById('unit-switch');
@@ -791,14 +792,14 @@ function bindUnitSwitch() {
   }));
 }
 const ADMIN_ONLY_BUTTONS = ['btn-category-analysis', 'btn-classify', 'btn-feed-sync', 'btn-upload'];
-// KPI, Стажери — only in the owner's account for now (the server checks it too)
+// KPI — the owner and, view only, «Адмін усіх напрямів» (the server checks it too)
 function tabAllowed(t) {
   const data = state.sessionData || {};
   if (isEmptyUnit()) return Object.values(EMPTY_PARTS).includes(t);
-  if (isKc()) return KC_TABS.includes(t) && !(state.role === 'hr_kc' && t === 'kpi');
+  if (isKc()) return KC_TABS.includes(t) && (t !== 'kpi' || !!data.kcKpi);
   if (['trn', 'kcproj'].includes(t)) return false;
   if (t === 'home') return true;
-  if (t === 'kpi' || t === 'trainees') return !!data.accessOwner;
+  if (t === 'kpi') return !!data.kpi;
   return state.role !== 'hr' || HR_TABS.includes(t);
 }
 function applyRole(data) {
@@ -813,10 +814,11 @@ function applyRole(data) {
   renderUnitSwitch(!!data.kcAccess && !isKcOnly());
   document.querySelectorAll('.tabs .tab-btn[data-level]').forEach((b) => { b.hidden = !levelParts(b.dataset.level).length; });
   // the КЦ team keeps «Оновити з Feed» (КЦ reports only)
-  ADMIN_ONLY_BUTTONS.forEach((id) => { const b = document.getElementById(id); if (b) b.hidden = hr || hrKc || (kcTeam && id !== 'btn-feed-sync'); });
+  ADMIN_ONLY_BUTTONS.forEach((id) => { const b = document.getElementById(id); if (b) b.hidden = hr || hrKc || (kcTeam && (id !== 'btn-feed-sync' || !isKc())); });
   document.getElementById('btn-access').hidden = !data.accessOwner; // only the owner sets up access
   const u = state.user;
   const regs = hr && u && u.regions && u.regions.length ? ` · ${u.regions.join(', ')}` : '';
+  document.getElementById('user-name').textContent = u ? u.short || u.fio || u.login : 'Адмін';
   document.getElementById('user-label').textContent = u ? `${u.short || u.fio || u.login}${hr ? ' · Регіональна команда' : state.role === 'kc_lead' ? ' · Керівник навчання КЦ' : kcTeam ? ' · Навчання КЦ' : hrKc ? ' · HR КЦ' : ''}${regs}` : 'адмін';
   if (!tabAllowed(state.tab)) state.tab = 'home';
   markActiveLevel();
@@ -2560,7 +2562,7 @@ async function refreshAepAttendance() {
 // a merge decision here should apply everywhere.
 async function refreshAepNameSuggestions() {
   const card = document.getElementById('aep-name-suggestions-card');
-  if (!card) return;
+  if (!card || state.role !== 'admin') return; // merging names is the admins' work
   const [suggData, aliasData, dismissData, dupData, dupDismissData] = await Promise.all([
     api('/api/aep-name-suggestions'),
     api('/api/aep-name-aliases'),
@@ -3061,7 +3063,7 @@ function openUploadModal() {
   const root = document.getElementById('modal-root');
   const now = new Date();
   const currentQuarter = Math.floor(now.getMonth() / 3) + 1;
-  const kc = !!(state.sessionData && state.sessionData.kcAccess);
+  const kc = canEditKc();
   const up = state.uploads || {};
   const latest = (...v) => v.filter(Boolean).sort().pop() || null;
   const when = (iso) => fmtUploadedAt(iso) || 'ще не завантажувалось';
@@ -3656,7 +3658,7 @@ function openFeedSyncModal() {
             <label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="feed-r-sellers" checked> Атестація продавців («Звіт з АТТ»)</label>
             <label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="feed-r-overall" checked> Все навчання</label>
             <label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="feed-r-trainees"> Стажери («Премія за наставництво», 3 місяці кварталу)</label>`}
-            ${state.sessionData && state.sessionData.kcAccess ? `<label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="feed-r-kc" checked> КЦ: Все навчання й атестація контакт-центру</label>` : ''}
+            ${canEditKc() ? `<label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="feed-r-kc" checked> КЦ: Все навчання й атестація контакт-центру</label>` : ''}
             <div class="field-hint">${isKcTeam() ? 'Звіти КЦ Feed віддає лише за поточний або попередній квартал.' : `«Все навчання» й продавців Feed віддає лише за поточний або попередній квартал. Все навчання: ${lastUpdatedFor('overall', 'overall') || 'немає даних'}.`}</div>
           </div>
           <div class="field-group">
@@ -4098,8 +4100,8 @@ async function importTeamJson(file) {
   try { d = JSON.parse(await file.text()); } catch { throw new Error(`«${file.name}» – не файл data.json`); }
   const of = (a, progs) => (Array.isArray(a) ? a : []).filter((x) => x && progs.includes(x.prog));
   const skills = ((d.skills || {}).rows || []).map(({ y, name, tab, reg, store, pos, seg, t, dz, status }) => ({ y, name, tab, reg, store, pos, seg, t, dz, status }));
-  let kc = null; // past streams of Leader Hub КЦ: only for those who see the КЦ
-  if (d.kc && state.sessionData && state.sessionData.kcAccess) {
+  let kc = null; // past streams of Leader Hub КЦ: only for those who edit the КЦ
+  if (d.kc && canEditKc()) {
     const P = d.kc.people || {};
     kc = { start: d.kc.start, finish: d.kc.finish, apps: (d.kc.apps || []).map(({ y, dep }) => ({ y, dep })),
       parts: (d.kc.parts || []).map((x) => ({ year: x.year, name: (P[x.pid] || {}).name, tabs: (P[x.pid] || {}).tabs, napr: x.napr, pos_in: x.pos_in, dep: x.dep, status: x.status, test: x.test, dzp: x.dzp, note: x.note })) };
@@ -4145,7 +4147,7 @@ async function renderReserveView() {
     const up = (k) => (ups[k] ? `${fmtNum(ups[k].rows)} · ${fmtUploadedAt(ups[k].uploadedAt)}` : 'не завантажено');
     const title = `Учасники: ${up('lh_participants')}\nІсторія працівника (BI): ${up('employee_history')}\nІсторія працівника (компанія): ${up('company_history')}`;
     const unmatched = Object.values(rs.data.people).filter((p) => !p.matchedBy).length;
-    return `<span title="${escapeHtml(title)}">${latest ? `Востаннє оновлено: ${fmtUploadedAt(latest)}` : 'Дані ще не завантажено'}</span>${unmatched && state.role !== 'hr' ? ` · <span class="error-text">не знайдено в історії: ${unmatched}</span>` : ''}`;
+    return `<span title="${escapeHtml(title)}">${latest ? `Востаннє оновлено: ${fmtUploadedAt(latest)}` : 'Дані ще не завантажено'}</span>${unmatched && state.role === 'admin' ? ` · <span class="error-text">не знайдено в історії: ${unmatched}</span>` : ''}`;
   };
   area.innerHTML = `<div class="last-updated-note" id="lh-note">${note()}</div><div id="lh-mount"></div>`;
   // after an edit: fetch fresh numbers and re-render in place (no spinner,
@@ -4157,8 +4159,9 @@ async function renderReserveView() {
     LeaderHub.update(rs.data);
   };
   LeaderHub.mount(document.getElementById('lh-mount'), rs.data, {
-    readOnly: state.role === 'hr', // HR: only the potentials can be changed
-    canEditRegion: (reg) => isMyRegion(reg), // HR: potentials of its own regions only
+    readOnly: state.role !== 'admin', // HR: only the potentials can be changed
+    viewOnly: isKcTeam(), // the КЦ team: nothing
+    canEditRegion: (reg) => !isKcTeam() && isMyRegion(reg), // HR: potentials of its own regions only
     userKey: (state.user && state.user.login) || 'admin', // per-viewer «seen» marks
     settings: (prog) => openLhSettingsModal(prog, reload),
     newStream: (prog) => openNewStreamModal(prog),
@@ -4581,6 +4584,7 @@ async function renderKpiView() {
   const data = await api(`/api/kpi?${qs({ period: k.period, own: k.own.join(',') })}`);
   if (state.tab !== 'kpi' || isKc()) return; // the user moved on while it loaded
 
+  const canEditKpi = !!(state.sessionData || {}).accessOwner;
   const roleCard = (role) => {
     const verdict = role.index === null
       ? '<span class="status-pill pending">Немає даних</span>'
@@ -4594,9 +4598,9 @@ async function renderKpiView() {
     const rows = role.kpis.map((kp) => {
       const factCell = kp.manual
         ? `<div class="kpi-manual" data-kpi="${kp.key}">
-            ${kp.manual.map((m) => `<label>${escapeHtml(m.label)}<input type="text" inputmode="decimal" data-input="${m.key}" value="${m.value ?? ''}"></label>`).join('')}
-            <button class="btn btn-secondary btn-sm kpi-save">Зберегти</button>
-            ${kp.fact !== null && (kp.manual.length > 1 || kp.factNote) ? `<div class="muted">= ${fmtKpiValue(kp.fact, kp.unit)}${kp.factNote ? ` (${escapeHtml(kp.factNote)}; поля вище — щоб перевизначити)` : ''}</div>` : ''}
+            ${kp.manual.map((m) => `<label>${escapeHtml(m.label)}<input type="text" inputmode="decimal" data-input="${m.key}" value="${m.value ?? ''}" ${canEditKpi ? '' : 'disabled'}></label>`).join('')}
+            ${canEditKpi ? '<button class="btn btn-secondary btn-sm kpi-save">Зберегти</button>' : ''}
+            ${kp.fact !== null && (kp.manual.length > 1 || kp.factNote) ? `<div class="muted">= ${fmtKpiValue(kp.fact, kp.unit)}${kp.factNote ? ` (${escapeHtml(kp.factNote)}${canEditKpi ? '; поля вище — щоб перевизначити' : ''})` : ''}</div>` : ''}
           </div>`
         : fmtKpiValue(kp.fact, kp.unit);
       return `
@@ -4640,7 +4644,7 @@ async function renderKpiView() {
     try { localStorage.setItem(KPI_OWN_STORAGE_KEY, JSON.stringify(k.own)); } catch { /* per-viewer convenience only */ }
     renderKpiView();
   }));
-  area.querySelectorAll('.kpi-manual').forEach((box) => {
+  if (canEditKpi) area.querySelectorAll('.kpi-manual').forEach((box) => {
     box.querySelector('.kpi-save').addEventListener('click', async (e) => {
       const btn = e.currentTarget;
       const values = {};
@@ -4742,7 +4746,8 @@ async function fetchAsDataUrl(path) {
 async function downloadTabSnapshot() {
   const btn = document.getElementById('btn-snapshot');
   const label = btn.textContent;
-  btn.disabled = true; btn.textContent = 'Готую файл…';
+  btn.disabled = true; btn.textContent = 'Готую файл…'; // the menu is closed by now
+  showToast('Готую файл…');
   try {
     const lvName = (document.querySelector('.tabs .tab-btn.active') || {}).textContent || 'Дашборд';
     const subName = (document.querySelector('#position-switch:not([hidden]) .position-chip.active') || {}).textContent;
@@ -5785,7 +5790,7 @@ render();
 
 /* ===================== «Доступ»: who gets in through Feed ===================== */
 const ACCESS_FIELDS = { mag: 'Відділ', reg: 'Управління', position: 'Посада', tab: 'Таб. №', login: 'Логін Feed' };
-const ACCESS_ROLES = { admin: 'Адмін', hr: 'Регіональна команда', kc_lead: 'Керівник навчання КЦ', kc: 'Навчання КЦ', hr_kc: 'HR КЦ', none: 'Без доступу' }; // 'hr' — the role code
+const ACCESS_ROLES = { admin_all: 'Адмін усіх напрямів', admin: 'Адмін', hr: 'Регіональна команда', kc_lead: 'Керівник навчання КЦ', kc: 'Навчання КЦ', hr_kc: 'HR КЦ', none: 'Без доступу' }; // 'hr' — the role code
 // «Журнал» (see AUDIT in app.py): every change on the dashboard, filterable
 // by person, section and period.
 let accessTab = 'rules';
@@ -5839,7 +5844,7 @@ async function openAccessModal() {
         <button class="position-chip ${accessTab === 'log' ? 'active' : ''}" data-pane="log">Журнал</button>
       </div>
       <div id="ac-pane-rules">
-      <p class="modal-subtitle">Вхід — логіном і паролем Feed. Роль визначають правила за профілем Feed: відділ, управління, посада, таб. № або логін. Якщо людина підходить під кілька правил: «Без доступу» сильніше за все (так можна закрити вхід окремій людині за таб. №), далі Адмін, далі Керівник навчання КЦ і Навчання КЦ (бачать лише КЦ; KPI КЦ редагує лише керівник), далі HR КЦ (звіти КЦ без KPI, потенційні й коментарі в резерві КЦ), далі Регіональна команда. Не підійшло жодне — доступу немає. Правила перевіряються при кожному вході.</p>
+      <p class="modal-subtitle">Вхід — логіном і паролем Feed. Роль визначають правила за профілем Feed: відділ, управління, посада, таб. № або логін. Якщо людина підходить під кілька правил: «Без доступу» сильніше за все (так можна закрити вхід окремій людині за таб. №), далі Адмін усіх напрямів (змінює і роздріб, і КЦ; KPI – лише перегляд), далі Адмін (роздріб; КЦ – лише перегляд, без KPI КЦ), далі Керівник навчання КЦ і Навчання КЦ (КЦ; роздріб – лише перегляд, без KPI роздрібу; цілі KPI КЦ змінює лише керівник), далі HR КЦ (звіти КЦ без KPI, потенційні й коментарі в резерві КЦ), далі Регіональна команда. Не підійшло жодне — доступу немає. Правила перевіряються при кожному вході.</p>
       <h3>Правила</h3>
       <div class="table-scroll"><table class="data-table" id="ac-rules"><thead><tr><th>Роль</th><th>Поле Feed</th><th>Умова</th><th>Значення</th><th>Підпис</th><th></th></tr></thead>
         <tbody>${data.rules.map(ruleRow).join('')}${ruleRow({})}</tbody></table></div>
@@ -5887,6 +5892,10 @@ function bindTopActions() {
   document.getElementById('login-user').addEventListener('keydown', (e) => { if (e.key === 'Enter') document.getElementById('login-password').focus(); });
   document.getElementById('login-mode').addEventListener('click', toggleLoginMode);
   document.getElementById('btn-access').addEventListener('click', openAccessModal);
+  // «Дані» and the user menu: one open at a time, closed by a choice, a click outside or Esc
+  const menus = [...document.querySelectorAll('.top-menu')];
+  document.addEventListener('click', (e) => menus.forEach((m) => { if (m.open && (!m.contains(e.target) || e.target.closest('.top-menu-list button'))) m.open = false; }));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') menus.forEach((m) => { if (m.open) { m.open = false; m.querySelector('summary').focus(); } }); });
   document.getElementById('btn-logout').addEventListener('click', doLogout);
   document.getElementById('btn-upload').addEventListener('click', openUploadModal);
   document.getElementById('btn-feed-sync').addEventListener('click', openFeedSyncModal);

@@ -31,39 +31,45 @@
 
 <div id="app" class="page" hidden>
 
-  <div class="top-bar">
+  <div class="top-bar app-bar">
     <div class="brand">
       <img class="logo" src="static/assets/logo_green.png" alt="COMFY">
-      <div>
+      <div class="brand-text">
         <div class="brand-title">Навчання COMFY</div>
         <div class="brand-subtitle" id="brand-subtitle">Залученість і успішність навчання по мережі</div>
       </div>
     </div>
-    <div class="top-actions">
-      <div class="top-tools">
-        <button class="btn btn-secondary btn-sm" id="btn-category-analysis">Аналіз категорій</button>
-        <button class="btn btn-secondary btn-sm" id="btn-classify">Класифікація посад</button>
-        <button class="btn btn-primary btn-sm" id="btn-feed-sync">Оновити з Feed</button>
-        <button class="btn btn-secondary btn-sm" id="btn-upload">Завантажити дані вручну</button>
-      </div>
-      <div class="top-user">
-      <button class="btn btn-secondary btn-sm" id="btn-access" hidden>👥 Доступ</button>
-      <span class="feed-auto-note" id="feed-auto-note" hidden></span>
-      <span class="user-label" id="user-label"></span>
-      <button class="btn btn-secondary btn-sm" id="btn-logout">Вийти</button>
-      </div>
+    <div class="unit-switch" id="unit-switch" role="group" aria-label="Напрям" hidden>
+      <button type="button" class="unit-btn" data-unit="retail">🏬 Роздріб</button>
+      <button type="button" class="unit-btn" data-unit="kc">🎧 КЦ</button>
+      <button type="button" class="unit-btn" data-unit="office">🏢 Офіс</button>
+      <button type="button" class="unit-btn" data-unit="dc">📦 РЦ</button>
+      <button type="button" class="unit-btn" data-unit="delivery">🚚 Доставка</button>
+    </div>
+    <div class="top-menus">
+      <details class="top-menu" id="menu-data">
+        <summary class="btn btn-secondary btn-sm">Дані</summary>
+        <div class="top-menu-list">
+          <button type="button" id="btn-feed-sync">Оновити з Feed</button>
+          <button type="button" id="btn-upload">Завантажити дані вручну</button>
+          <button type="button" id="btn-snapshot" title="Поточна сторінка з вибраними фільтрами">Зберегти сторінку як HTML</button>
+          <button type="button" id="btn-category-analysis">Аналіз категорій</button>
+          <button type="button" id="btn-classify">Класифікація посад</button>
+        </div>
+      </details>
+      <details class="top-menu" id="menu-user">
+        <summary class="btn btn-secondary btn-sm" aria-label="Мій вхід"><span id="user-name">Мій вхід</span></summary>
+        <div class="top-menu-list">
+          <div class="user-label" id="user-label"></div>
+          <button type="button" id="btn-access" hidden>Доступ</button>
+          <button type="button" id="btn-logout">Вийти</button>
+        </div>
+      </details>
     </div>
   </div>
 
   <div class="tabs-row">
-  <div class="unit-switch" id="unit-switch" role="group" aria-label="Напрям" hidden>
-    <button type="button" class="unit-btn" data-unit="retail">🏬 Роздріб</button>
-    <button type="button" class="unit-btn" data-unit="kc">🎧 КЦ</button>
-    <button type="button" class="unit-btn" data-unit="office">🏢 Офіс</button>
-    <button type="button" class="unit-btn" data-unit="dc">📦 РЦ</button>
-    <button type="button" class="unit-btn" data-unit="delivery">🚚 Доставка</button>
-  </div>
-  <div class="tabs">
+  <div class="tabs main-tabs">
     <button class="tab-btn" data-level="home" hidden>📊 Огляд</button>
     <button class="tab-btn" data-level="start">🌱 COMFY START</button>
     <button class="tab-btn active" data-level="daily">📚 FEED DAILY</button>
@@ -71,7 +77,7 @@
     <button class="tab-btn" data-level="up">🚀 FEED UP</button>
     <button class="tab-btn" data-level="kpi">🎯 KPI</button>
   </div>
-  <button class="btn btn-secondary btn-sm" id="btn-snapshot" title="Зберегти поточну вкладку як HTML-файл (знімок з вибраними фільтрами)">⬇️ Завантажити HTML</button>
+  <span class="feed-auto-note" id="feed-auto-note" hidden></span>
   </div>
 
   <div id="position-switch" class="position-switch" hidden></div>

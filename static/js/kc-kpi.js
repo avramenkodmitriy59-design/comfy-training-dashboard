@@ -148,7 +148,7 @@ const T = { year: null, edit: null };
 let TD = null;
 const numv = (x) => { const n = parseFloat(String(x ?? '').replace(',', '.')); return Number.isFinite(n) ? n : null; };
 const links = (s) => String(s || '').split(/\s*\n\s*|\s+(?=https?:)/).map((x) => x.trim()).filter(Boolean);
-const canAdd = () => ['kc', 'kc_lead'].includes(state.role) || !!(state.sessionData || {}).accessOwner;
+const canAdd = () => canEditKc();
 
 function trnForm(t) {
   const v = (k) => esc(t[k] ?? '');

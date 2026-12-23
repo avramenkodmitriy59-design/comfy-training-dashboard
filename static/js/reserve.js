@@ -1492,6 +1492,7 @@ function rsStatusLabel(e) {
 }
 function commentCell(e) {
   const rn = (D.rnotes || {})[e.key];
+  if (HOOKS.viewOnly) return el('span', { text: rn ? rn.note : (e.manual && e.manual.note) || '' });
   return editableNote(rn ? rn.note : (e.manual && e.manual.note) || '', rn, (v) => HOOKS.setReserveNote(e, v));
 }
 // click-to-edit text cell: Enter / leaving the field saves, Esc cancels, empty removes
@@ -1652,7 +1653,7 @@ function renderPotentials(root) {
     + (src === 'kr' ? ' Натисніть на рядок, щоб відкрити історію.' : ' ⚠️ — понад 12 місяців у потенційних (після завершення програми або від відмітки) і досі не призначений на посаду вище: вирішіть «Залишити» чи «Прибрати». HiPo у доступний кадровий резерв не входять. Натисніть на рядок, щоб відкрити історію.'),
     el('div', { class: 'filters-inline' }, ff('ПІБ працівника', searchBox(), 'wide'),
       stale.length ? el('label', { class: 'stale-toggle' }, el('input', { type: 'checkbox', checked: state.potStale || null, onchange: (ev) => { state.potStale = ev.target.checked; render(); } }), `⚠️ Понад рік у потенційних: ${stale.length} — лише ці`) : null,
-      el('button', { class: 'btn btn-primary btn-sm', style: 'margin-left:auto', text: '+ Додати потенційного', onclick: () => HOOKS.addPotential('LH1') })),
+      HOOKS.viewOnly ? null : el('button', { class: 'btn btn-primary btn-sm', style: 'margin-left:auto', text: '+ Додати потенційного', onclick: () => HOOKS.addPotential('LH1') })),
     el('div', { class: 'seg-row' },
       seg([['all', `Усі · ${SRC.all.length}`], ['kr', `Кадровий резерв · ${SRC.kr.length}`], ['lh', `Учасники LH · ${SRC.lh.length}`], ['dev', `Під розвиток · ${SRC.dev.length}`]], src, (v) => { state.potSrc = v; state.potStale = false; }),
       // the post filter sits at the right edge

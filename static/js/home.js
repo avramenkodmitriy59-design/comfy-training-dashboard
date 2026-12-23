@@ -285,7 +285,7 @@ window.renderHomeView = async function renderHomeView() {
   const all = kc
     ? [[start, 'start'], [daily, 'daily'], [plus, 'plus'], [reserve, 'up']]
     : [[rStart, 'start'], [rDaily, 'daily'], [rPlus, 'plus'], [rUp, 'up']];
-  // only the levels the role can open (the regional team: DAILY and UP)
+  // only the levels the role can open (the server gives the regional team its own regions)
   const parts = all.filter(([, lv]) => levelParts(lv).length);
   const html = await Promise.all(parts.map(([f, lv]) => f().catch((e) => { console.error(lv, e); return failed(lv); })));
   if (state.tab !== 'home' || state.unit !== unit) return; // the user moved on while it loaded

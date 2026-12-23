@@ -11,8 +11,9 @@ the tables disappear when it is closed.
   (attestation: once per attested position);
 - a lesson that runs over a quarter's end is in both quarters' reports — it
   counts once;
-- «Все навчання»: all lessons of the year together, score = the average over
-  assigned lessons, not passed = 0 (as within a quarter);
+- «Все навчання»: all lessons of the year together, score = the sum of
+  marks over assigned lessons (_detail_source in app.py turns it into the
+  average over the passed ones, as within a quarter);
 - attestation: score = the average of the quarters the person was attested in
   (the pages score by topics on top of this, see _detail_source in app.py);
 - a quarter uploaded by file has totals only: they are added as they are, and

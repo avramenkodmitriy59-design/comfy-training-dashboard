@@ -225,8 +225,13 @@ def trainees_back_dismissed():
 # before the roles existed count as admin.
 
 ROLES = ("admin", "hr", "kc", "kc_lead", "hr_kc")
-# the КЦ training team (agreed 2026-12-07): only the КЦ part of the site;
-# «Керівник відділу навчання КЦ» (kc_lead) also edits the КЦ KPI
+# «Адмін усіх напрямів» (agreed 2026-12-23): only a rule in «Доступ» — signs in
+# as an admin whose session also may change the КЦ (user.allUnits); KPI — view only, no «Доступ»
+ALL_UNITS_ROLE = "admin_all"
+# the КЦ training team (agreed 2026-12-07); «Керівник відділу навчання КЦ»
+# (kc_lead) also edits the КЦ KPI. Both training departments see each other's
+# directions, view only and without the other's KPI (agreed 2026-12-23): admins —
+# the КЦ, the КЦ team — the stores (RETAIL_VIEW_GET)
 KC_ROLES = ("kc", "kc_lead")
 # «HR КЦ» (agreed 2026-12-07): sees the КЦ reports (not KPI) and works with the
 # КЦ reserve — potentials, comments — like the regional team in the stores
@@ -255,6 +260,10 @@ HR_GET = {
     "/api/topics", "/api/details", "/api/person-topics", "/api/trainees", "/api/trainees-now", "/api/reserve", "/api/employees/search",
     "/api/feed-auto", "/api/engagement", "/api/skills",
 }
+# the stores for the КЦ team: what the regional team reads, the whole network, + AEP
+RETAIL_VIEW_GET = (HR_GET - {"/api/employees/search"}) | {
+    "/api/aep-attendance-summary", "/api/aep-attendance-sessions", "/api/aep-attendance-detail", "/api/aep-no-shows",
+}
 HR_WRITE = {("PUT", "/api/reserve-status"), ("PUT", "/api/reserve-note"), ("POST", "/api/logout")}
 FAILED_LOGINS = {}  # login -> [timestamps] (simple brute-force brake)
 LOGIN_TRIES, LOGIN_WINDOW = 8, 15 * 60
@@ -275,14 +284,27 @@ def is_access_owner():
 
 
 def can_see_kc():
-    return current_role() in KC_VIEW_ROLES or is_access_owner()
+    """The КЦ team, HR КЦ and the admins signed in by their own Feed login (the
+    shared site password doesn't open the КЦ)."""
+    return current_role() in KC_VIEW_ROLES or (
+        current_role() == "admin" and bool((session.get("user") or {}).get("login")))
+
+
+def can_edit_kc():
+    return current_role() in KC_ROLES or is_access_owner() or (
+        current_role() == "admin" and bool((session.get("user") or {}).get("allUnits")))
+
+
+def can_see_all_kpi():
+    """KPI of both directions: the owner and, view only, «Адмін усіх напрямів»."""
+    return is_access_owner() or (current_role() == "admin" and can_edit_kc())
 
 
 def kc_allowed(method, path):
     if current_role() == "hr_kc":
         return path in HR_KC_GET if method == "GET" else (method, path) in HR_KC_WRITE
     if method == "GET":
-        return path in KC_GET or path.startswith("/api/feed-job/")
+        return path in KC_GET or path in RETAIL_VIEW_GET or path.startswith("/api/feed-job/")
     return (method, path) in KC_WRITE
 
 
@@ -355,18 +377,24 @@ def require_auth():
         if role in KC_VIEW_ROLES:
             if not kc_allowed(request.method, path):
                 return jsonify({"error": "Немає доступу"}), 403
-            # the КЦ team: КЦ streams only, never the stores' ones
-            if path in ("/api/periods", "/api/latest", "/api/summary", "/api/topics", "/api/details", "/api/person-topics") \
+            # HR КЦ: КЦ streams only, never the stores' ones
+            if role == "hr_kc" and path in ("/api/periods", "/api/latest", "/api/summary", "/api/topics", "/api/details", "/api/person-topics") \
                     and not str(request.args.get("streamType") or "").startswith(KC_PREFIX):
                 return jsonify({"error": "Немає доступу"}), 403
         if path.startswith("/api/access") and not is_access_owner():
             return jsonify({"error": "Налаштовувати доступ може лише власник дашборда"}), 403
-        if path.startswith(("/api/kpi", "/api/trainees")) and not is_access_owner():  # KPI, Стажери: owner only for now
+        if path.startswith("/api/kpi") and not (can_see_all_kpi() if request.method == "GET" else is_access_owner()):
             return jsonify({"error": "Немає доступу"}), 403
-        if str(request.args.get("streamType") or "").startswith(KC_PREFIX) and not can_see_kc():  # КЦ: owner + КЦ team
+        if str(request.args.get("streamType") or "").startswith(KC_PREFIX) and not can_see_kc():
             return jsonify({"error": "Немає доступу"}), 403
-        if path.startswith(("/api/kc-", "/api/upload-kc-")) and not can_see_kc():
-            return jsonify({"error": "Немає доступу"}), 403
+        if path.startswith(("/api/kc-", "/api/upload-kc-")):
+            if not can_see_kc():
+                return jsonify({"error": "Немає доступу"}), 403
+            # admins look at the КЦ, only its team, the owner and «Адмін усіх напрямів»
+            # change it; the КЦ KPI: view — can_see_all_kpi, changes — checked inside
+            if role == "admin" and not is_access_owner() and (
+                    (request.method != "GET" and not can_edit_kc()) or (path.startswith("/api/kc-kpi") and not can_see_all_kpi())):
+                return jsonify({"error": "Немає доступу"}), 403
     return None
 
 
@@ -379,7 +407,7 @@ KC_STREAM_KEYS = {"kc_overall": "overall", "kc_attestation": "kc", "kc_marks": "
 
 # fixed order, no priorities to set: a personal «Без доступу» beats any role,
 # then the highest role wins (Адмін before Регіональна команда)
-ROLE_ORDER = "CASE role WHEN 'none' THEN 0 WHEN 'admin' THEN 1 WHEN 'kc_lead' THEN 2 WHEN 'kc' THEN 3 WHEN 'hr_kc' THEN 4 ELSE 5 END"
+ROLE_ORDER = "CASE role WHEN 'none' THEN 0 WHEN 'admin_all' THEN 1 WHEN 'admin' THEN 2 WHEN 'kc_lead' THEN 3 WHEN 'kc' THEN 4 WHEN 'hr_kc' THEN 5 ELSE 6 END"
 
 
 def _access_for(conn, prof):
@@ -426,7 +454,7 @@ def _log_login(conn, prof, role, result):
         audit("Вхід", "Немає доступу", result, who=prof, conn=conn)
 
 
-ACCESS_ROLE_NAMES = {"admin": "Адмін", "hr": "Регіональна команда", "kc_lead": "Керівник навчання КЦ",
+ACCESS_ROLE_NAMES = {"admin_all": "Адмін усіх напрямів", "admin": "Адмін", "hr": "Регіональна команда", "kc_lead": "Керівник навчання КЦ",
                      "kc": "Навчання КЦ", "hr_kc": "HR КЦ", "none": "Без доступу"}
 
 
@@ -463,6 +491,9 @@ def login():
     role, label = _access_for(conn, prof)
     if prof.get("blocked"):
         role = None
+    rule_role, all_units = role, role == ALL_UNITS_ROLE
+    if all_units:
+        role = "admin"
     if role not in ROLES:
         _log_login(conn, prof, None, "немає доступу")
         conn.close()
@@ -478,11 +509,11 @@ def login():
         n_all = conn.execute("SELECT COUNT(DISTINCT region) AS n FROM store_regions").fetchone()["n"] or 9
         if not regions or len({region_key(x) for x in regions}) >= n_all:
             regions = None
-    _log_login(conn, prof, role, (label or "") + (f" · регіони: {', '.join(regions)}" if regions else ""))
+    _log_login(conn, prof, rule_role, (label or "") + (f" · регіони: {', '.join(regions)}" if regions else ""))
     conn.close()
     session.clear()
     session.update(authenticated=True, role=role, at=time.time(),
-                   user={**{k: prof.get(k) for k in ("login", "tab", "fio", "short", "position", "mag")}, "regions": regions})
+                   user={**{k: prof.get(k) for k in ("login", "tab", "fio", "short", "position", "mag")}, "regions": regions, "allUnits": all_units})
     session.permanent = True
     started = maybe_start_feed_auto(client, {**{k: prof.get(k) for k in ("login", "tab", "fio", "position", "mag", "reg")}, "role": role})
     return jsonify({"ok": True, "role": role, "feedAuto": started})
@@ -499,7 +530,9 @@ def logout():
 @app.get("/api/session")
 def session_status():
     return jsonify({"authenticated": is_authenticated(), "role": current_role(), "user": session.get("user"),
-                    "accessOwner": is_access_owner(), "kcAccess": bool(is_authenticated() and can_see_kc())})
+                    "accessOwner": is_access_owner(), "kcAccess": bool(is_authenticated() and can_see_kc()),
+                    "kcEdit": bool(is_authenticated() and can_edit_kc()),
+                    "kcKpi": current_role() in KC_ROLES or can_see_all_kpi(), "kpi": can_see_all_kpi()})
 
 
 # access rules and the login log («Доступ», admin only — HR never reaches here)
@@ -548,7 +581,7 @@ def access_rule_save():
     d = request.get_json(silent=True) or {}
     role, field, op = d.get("role"), d.get("field"), d.get("op") or "contains"
     value = str(d.get("value") or "").strip()
-    if role not in ROLES + ("none",) or field not in ACCESS_FIELDS or op not in ("contains", "equals") or not value:
+    if role not in ROLES + (ALL_UNITS_ROLE, "none") or field not in ACCESS_FIELDS or op not in ("contains", "equals") or not value:
         return jsonify({"error": "Заповніть роль, поле й значення"}), 400
     conn = db.get_db()
     args = (role, field, op, value, str(d.get("label") or "").strip() or None)
@@ -824,10 +857,10 @@ def list_streams():
         "SELECT stream_type, stream_key, MAX(uploaded_at) AS last_updated FROM periods "
         "GROUP BY stream_type, stream_key ORDER BY stream_type, stream_key"
     ).fetchall()
-    kc_ok, kc_only = can_see_kc(), current_role() in KC_VIEW_ROLES
+    kc_ok, kc_only = can_see_kc(), current_role() == "hr_kc"
     # «Завантажити дані вручну»: when each file was last loaded
     kinds = ["lh_participants", "employee_history", "company_history", "lh_feedback"] + (
-        ["kc_lh_participants", "kc_managers", "kc_start_import"] if kc_ok else [])
+        ["kc_lh_participants", "kc_managers", "kc_start_import"] if can_edit_kc() else [])
     uploads = {r["kind"]: r["uploaded_at"] for r in conn.execute(
         f"SELECT kind, uploaded_at FROM data_uploads WHERE kind IN ({','.join('?' * len(kinds))})", kinds)
     } if current_role() == "admin" else {}
@@ -863,6 +896,8 @@ class UploadError(ValueError):
 @app.post("/api/upload")
 def upload():
     data = request.get_json(silent=True) or {}
+    if str(data.get("streamType") or "").startswith(KC_PREFIX) and not can_edit_kc():
+        return jsonify({"error": "Немає доступу"}), 403
     try:
         result = save_lms_period(
             data.get("streamType"), str(data.get("label", "")).strip(),
@@ -1015,7 +1050,7 @@ def feed_sync():
     password = str(data.get("password") or "")
     att_period = str(data.get("attPeriod") or "").strip()
     reports = [r for r in (data.get("reports") or ["attestation"]) if r in ("attestation", "sellers", "overall", "trainees")
-               or (r == "kc" and can_see_kc())]
+               or (r == "kc" and can_edit_kc())]
     if current_role() in KC_ROLES:  # the КЦ team updates the КЦ reports only
         reports = [r for r in reports if r == "kc"]
     if not login or not password:
@@ -1568,7 +1603,7 @@ def upload_lh_feedback():
     data = request.get_json(silent=True) or {}
     conn = db.get_db()
     try:
-        with_kc = can_see_kc()  # the КЦ part of the file: only for those who see the КЦ
+        with_kc = can_edit_kc()  # the КЦ part of the file: only for those who edit the КЦ
         res = lh_feedback.import_file(conn, data, with_kc)
         res["kc"] = kc_reserve.import_team(conn, data.get("kc")) if with_kc else 0
         res["skills"] = skills.import_file(conn, data.get("skills"))
@@ -2361,8 +2396,8 @@ def kc_reserve_view():
                            for r in conn.execute("SELECT kind, rows, uploaded_at FROM data_uploads "
                                                  "WHERE kind IN ('kc_lh_participants', 'company_history')")}
         data["manualStatuses"] = kc_reserve.MANUAL_STATUSES
-        data["feedback"] = lh_feedback.view(conn, current_role() == "admin", (lh_feedback.KC,))
-        data["canAdmin"] = current_role() in KC_ROLES or is_access_owner()
+        data["feedback"] = lh_feedback.view(conn, is_access_owner(), (lh_feedback.KC,))
+        data["canAdmin"] = can_edit_kc()
     finally:
         conn.close()
     return jsonify(data)
@@ -4064,17 +4099,27 @@ def _detail_source(args, ids=()):
 
     Score of lessons, retail and КЦ (agreed 2026-12-23): the average mark over the topics the
     person passed; what isn't passed is what «Залученість» shows, so it doesn't
-    lower the score. Nothing passed — no score. People without topics (sellers'
-    АТТ, a quarter uploaded by file) keep the score of their report, and so do
-    КЦ «усі призначення» / attestation: Feed gives only their totals."""
+    lower the score. Nothing passed — no score. A «Все навчання» quarter
+    uploaded by file has no topics, but its score is the sum of marks over the
+    assigned topics, so score × assigned / passed gives the same average; the
+    year adds such quarters up, so there it is used for everyone. Attestation
+    without topics (sellers' АТТ, a file) keeps the score of its report, and so
+    do КЦ «усі призначення» / attestation: Feed gives only their totals."""
     topic = (args.get("topic") or "").strip()
     if not topic:
         if args.get("streamType") not in ("overall", "attestation", "kc_overall") or not ids:
             return "details", []
+        from_totals = "t.name IS NULL"
+        file_score, file_has = "d.score", "d.progress > 0"
+        if args.get("streamType") == "overall":
+            file_score = "CASE WHEN d.completed > 0 THEN MIN(100.0, d.score * d.assigned / d.completed) ELSE 0.0 END"
+            file_has = "d.completed > 0"
+            if year_scope.parse(args.get("periodId")):
+                from_totals = "1"
         return (
             "(SELECT d.period_id, d.region, d.store, d.position, d.name, d.assigned, d.completed, d.progress, "
-            "CASE WHEN t.name IS NULL THEN d.score ELSE COALESCE(t.avg_mark, 0.0) END AS score, "
-            "CASE WHEN t.name IS NULL THEN d.progress > 0 ELSE t.avg_mark IS NOT NULL END AS has_score, NULL AS done_at "
+            f"CASE WHEN {from_totals} THEN {file_score} ELSE COALESCE(t.avg_mark, 0.0) END AS score, "
+            f"CASE WHEN {from_totals} THEN {file_has} ELSE t.avg_mark IS NOT NULL END AS has_score, NULL AS done_at "
             "FROM details d LEFT JOIN (SELECT period_id, name, store, position, AVG(mark) AS avg_mark FROM detail_topics "
             f"WHERE period_id IN ({','.join('?' for _ in ids)}) GROUP BY period_id, name, store, position) t "
             "ON t.period_id = d.period_id AND t.name = d.name AND t.store = d.store AND t.position = d.position)",

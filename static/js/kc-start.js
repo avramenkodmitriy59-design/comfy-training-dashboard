@@ -24,7 +24,7 @@ const DEPTS = ['Групи продажу', 'Оранж (складні замо
 let D = null;
 const ui = { year: null, dept: '', tr: 'all', sort: {} };
 
-function canEdit() { return state.role === 'admin' || ['kc', 'kc_lead'].includes(state.role); }
+function canEdit() { return canEditKc(); }
 
 function monthsSince(iso) { return iso ? (new Date(D.today) - new Date(iso)) / (86400000 * 30.4) : 0; }
 function stage(t) {
