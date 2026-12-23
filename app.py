@@ -14,10 +14,20 @@ from werkzeug.utils import redirect
 
 import db
 from paths import STATIC_DIR, DATA_DIR
+import engagement
+import year_scope
+import kc_reserve
+import kc_start
+import kc_kpi
+import kc_managers
 import kpi
+import lh_feedback
+import skills
+import trainees_now
 import reserve
 from feed_sync import (
     FeedClient, FeedError, fetch_attestation_reports, fetch_overall_report, fetch_sellers_report, fetch_trainees,
+    fetch_cc_overall, fetch_cc_attestation, fetch_cc_trainees, fetch_cc_newbie, CC_ATT_TYPE, _cc_unit, cc_attested,
     trainee_success, dismissed_during_internship, trainee_failure_reasons, TRAINEE_TYPE_LABELS,
     relative_quarter_period, allowed_regions as feed_allowed_regions,
 )
@@ -137,19 +147,113 @@ def backfill_distribution():
 backfill_distribution()
 
 
+def kc_lessons_zero_marks():
+    """Once: КЦ lesson periods saved before 2026-12-07 get the training team's
+    mark — the average over every assigned lesson, an unpassed one as 0%
+    (see fetch_cc_overall) — from their stored per-topic rows."""
+    conn = db.get_db()
+    try:
+        if conn.execute("SELECT 1 FROM data_uploads WHERE kind = 'kc_lessons_zero'").fetchone():
+            return
+        for p in conn.execute("SELECT id FROM periods WHERE stream_type = 'kc_overall'").fetchall():
+            marks = {}
+            for t in conn.execute("SELECT name, mark FROM detail_topics WHERE period_id = ?", (p["id"],)):
+                marks.setdefault(t["name"], []).append(t["mark"] or 0)
+            for name, ms in marks.items():
+                conn.execute("UPDATE details SET score = ? WHERE period_id = ? AND name = ?",
+                             (round(sum(ms) / len(ms), 2), p["id"], name))
+            rows = [db.row_to_dict(x) for x in conn.execute(
+                "SELECT region, store, position, name, assigned, completed, progress, score FROM details WHERE period_id = ?", (p["id"],))]
+            totals, by_region, by_store, by_position = aggregate(rows)
+            conn.execute("UPDATE periods SET totals_json=?, by_region_json=?, by_store_json=?, by_position_json=?, distribution_json=? WHERE id=?",
+                         tuple(json.dumps(x, ensure_ascii=False) for x in (totals, by_region, by_store, by_position, distribution(rows))) + (p["id"],))
+        _mark_upload(conn, "kc_lessons_zero", 1)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def kc_attestation_rules():
+    """Once: КЦ attestation periods saved before the rules of 2026-12-17 drop
+    the people who are not attested (managers, social media — see
+    cc_attested); every КЦ attestation figure is read from these periods."""
+    conn = db.get_db()
+    try:
+        if conn.execute("SELECT 1 FROM data_uploads WHERE kind = 'kc_att_rules_20261217'").fetchone():
+            return
+        dropped = 0
+        for p in conn.execute("SELECT id FROM periods WHERE stream_type = 'kc_attestation'").fetchall():
+            for r in conn.execute("SELECT DISTINCT position FROM details WHERE period_id = ?", (p["id"],)).fetchall():
+                if not cc_attested(r["position"]):
+                    dropped += conn.execute("DELETE FROM details WHERE period_id = ? AND position = ?",
+                                            (p["id"], r["position"])).rowcount
+            rows = [db.row_to_dict(x) for x in conn.execute(
+                "SELECT region, store, position, name, assigned, completed, progress, score FROM details WHERE period_id = ?", (p["id"],))]
+            totals, by_region, by_store, by_position = aggregate(rows)
+            conn.execute("UPDATE periods SET totals_json=?, by_region_json=?, by_store_json=?, by_position_json=?, distribution_json=? WHERE id=?",
+                         tuple(json.dumps(x, ensure_ascii=False) for x in (totals, by_region, by_store, by_position, distribution(rows))) + (p["id"],))
+        _mark_upload(conn, "kc_att_rules_20261217", dropped)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def trainees_back_dismissed():
+    """Once: trainees synced before 2026-12-22 — back-office dismissals were
+    not seen (their date has another name in Feed, see
+    dismissed_during_internship); judged again from the stored Feed entry."""
+    conn = db.get_db()
+    try:
+        if conn.execute("SELECT 1 FROM data_uploads WHERE kind = 'trainees_dismissed_20261222'").fetchone():
+            return
+        changed = 0
+        for r in conn.execute("SELECT id, raw_json FROM trainees WHERE dismissed = 0 AND newbie_type <> 'prod'").fetchall():
+            e = json.loads(r["raw_json"] or "{}")
+            if dismissed_during_internship(e):
+                conn.execute("UPDATE trainees SET dismissed = 1, success = ? WHERE id = ?", (trainee_success(e), r["id"]))
+                changed += 1
+        _mark_upload(conn, "trainees_dismissed_20261222", changed)
+        conn.commit()
+    finally:
+        conn.close()
+
+
 # ---------- auth ----------
 # Two ways in: the Feed login (everyone; the role comes from the access rules
 # matched against the Feed profile — department, position) and the old site
 # password (admin only, a spare way in when Feed is down). Sessions from
 # before the roles existed count as admin.
 
-ROLES = ("admin", "hr")
-# HR: the reports of «Все навчання», «Атестація», «Стажери», «Кадровий резерв»
+ROLES = ("admin", "hr", "kc", "kc_lead", "hr_kc")
+# the КЦ training team (agreed 2026-12-07): only the КЦ part of the site;
+# «Керівник відділу навчання КЦ» (kc_lead) also edits the КЦ KPI
+KC_ROLES = ("kc", "kc_lead")
+# «HR КЦ» (agreed 2026-12-07): sees the КЦ reports (not KPI) and works with the
+# КЦ reserve — potentials, comments — like the regional team in the stores
+KC_VIEW_ROLES = KC_ROLES + ("hr_kc",)
+HR_KC_GET = {
+    "/api/session", "/api/config", "/api/streams", "/api/periods", "/api/latest", "/api/summary",
+    "/api/topics", "/api/details", "/api/person-topics", "/api/feed-auto", "/api/kc-reserve", "/api/kc-start", "/api/kc-trainings",
+    "/api/kc-managers",
+}
+HR_KC_WRITE = {("PUT", "/api/kc-reserve-status"), ("PUT", "/api/kc-reserve-note"), ("POST", "/api/logout")}
+KC_GET = {
+    "/api/session", "/api/config", "/api/streams", "/api/periods", "/api/latest", "/api/summary",
+    "/api/topics", "/api/details", "/api/person-topics", "/api/feed-auto", "/api/kc-reserve",
+    "/api/kc-start", "/api/kc-kpi", "/api/kc-trainings", "/api/kc-managers",
+}
+KC_WRITE = {("POST", "/api/feed-sync"), ("PUT", "/api/kc-lh-stream"), ("PUT", "/api/kc-reserve-status"),
+            ("PUT", "/api/kc-reserve-note"),
+            ("POST", "/api/upload-kc-lh"), ("POST", "/api/logout"),
+            ("PUT", "/api/kc-start-status"), ("PUT", "/api/kc-start-bi"), ("POST", "/api/upload-kc-start"),
+            ("PUT", "/api/kc-kpi"),  # checked inside: kc_lead / owner only
+            ("POST", "/api/kc-trainings"), ("PUT", "/api/kc-trainings"), ("DELETE", "/api/kc-trainings")}
+# HR: «Все навчання», «Атестація», «Стажери», FEED + without AEP, «Кадровий резерв»
 # (read) + work with potentials (PUT /api/reserve-status, checked inside)
 HR_GET = {
     "/api/session", "/api/config", "/api/streams", "/api/periods", "/api/latest", "/api/summary",
-    "/api/topics", "/api/details", "/api/trainees", "/api/reserve", "/api/employees/search",
-    "/api/feed-auto",
+    "/api/topics", "/api/details", "/api/person-topics", "/api/trainees", "/api/trainees-now", "/api/reserve", "/api/employees/search",
+    "/api/feed-auto", "/api/engagement", "/api/skills",
 }
 HR_WRITE = {("PUT", "/api/reserve-status"), ("PUT", "/api/reserve-note"), ("POST", "/api/logout")}
 FAILED_LOGINS = {}  # login -> [timestamps] (simple brute-force brake)
@@ -168,6 +272,18 @@ def is_access_owner():
         return False
     extra = {x.strip().lower() for x in os.environ.get("ACCESS_OWNERS", "").split(",") if x.strip()}
     return login in extra or hashlib.sha256(login.encode("utf-8")).hexdigest() in ACCESS_OWNER_HASHES
+
+
+def can_see_kc():
+    return current_role() in KC_VIEW_ROLES or is_access_owner()
+
+
+def kc_allowed(method, path):
+    if current_role() == "hr_kc":
+        return path in HR_KC_GET if method == "GET" else (method, path) in HR_KC_WRITE
+    if method == "GET":
+        return path in KC_GET or path.startswith("/api/feed-job/")
+    return (method, path) in KC_WRITE
 
 
 def is_authenticated():
@@ -233,25 +349,50 @@ def require_auth():
             return jsonify({"error": "unauthorized"}), 401
         if role == "hr" and not hr_allowed(request.method, path):
             return jsonify({"error": "Немає доступу"}), 403
+        # FEED + is open to the regional team except AEP (2026-12-22)
+        if role == "hr" and request.args.get("streamType") == "aep":
+            return jsonify({"error": "Немає доступу"}), 403
+        if role in KC_VIEW_ROLES:
+            if not kc_allowed(request.method, path):
+                return jsonify({"error": "Немає доступу"}), 403
+            # the КЦ team: КЦ streams only, never the stores' ones
+            if path in ("/api/periods", "/api/latest", "/api/summary", "/api/topics", "/api/details", "/api/person-topics") \
+                    and not str(request.args.get("streamType") or "").startswith(KC_PREFIX):
+                return jsonify({"error": "Немає доступу"}), 403
         if path.startswith("/api/access") and not is_access_owner():
             return jsonify({"error": "Налаштовувати доступ може лише власник дашборда"}), 403
-        if path.startswith("/api/kpi") and not is_access_owner():  # KPI: owner only for now
+        if path.startswith(("/api/kpi", "/api/trainees")) and not is_access_owner():  # KPI, Стажери: owner only for now
+            return jsonify({"error": "Немає доступу"}), 403
+        if str(request.args.get("streamType") or "").startswith(KC_PREFIX) and not can_see_kc():  # КЦ: owner + КЦ team
+            return jsonify({"error": "Немає доступу"}), 403
+        if path.startswith(("/api/kc-", "/api/upload-kc-")) and not can_see_kc():
             return jsonify({"error": "Немає доступу"}), 403
     return None
 
 
+# Контакт-центр streams (kc_overall / kc_attestation) live next to the retail
+# ones and never mix with them; for now only the dashboard owner sees them
+KC_PREFIX = "kc_"
+KC_STREAM_KEYS = {"kc_overall": "overall", "kc_attestation": "kc", "kc_marks": "all"}
+# like sellers: «Звіт з АТТ» gives one final mark per person, nothing else
+
+
 # fixed order, no priorities to set: a personal «Без доступу» beats any role,
 # then the highest role wins (Адмін before Регіональна команда)
-ROLE_ORDER = "CASE role WHEN 'none' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END"
+ROLE_ORDER = "CASE role WHEN 'none' THEN 0 WHEN 'admin' THEN 1 WHEN 'kc_lead' THEN 2 WHEN 'kc' THEN 3 WHEN 'hr_kc' THEN 4 ELSE 5 END"
 
 
 def _access_for(conn, prof):
     """The strongest access rule the Feed profile matches -> (role, label)."""
     for r in conn.execute(f"SELECT * FROM access_rules ORDER BY {ROLE_ORDER}, id"):
-        have = str(prof.get(r["field"]) or "").strip().lower()
+        # «Відділ» / «Управління»: Feed puts a group's parent department into reg
+        # («Група навчання з процесів · Відділ навчання роздрібу»), so check both levels
+        fields = ("mag", "reg") if r["field"] in ("mag", "reg") else (r["field"],)
         want = str(r["value"] or "").strip().lower()
-        if want and (have == want if r["op"] == "equals" else want in have):
-            return r["role"], r["label"] or r["value"]
+        for f in fields:
+            have = str(prof.get(f) or "").strip().lower()
+            if want and (have == want if r["op"] == "equals" else want in have):
+                return r["role"], r["label"] or r["value"]
     return None, None
 
 
@@ -285,7 +426,8 @@ def _log_login(conn, prof, role, result):
         audit("Вхід", "Немає доступу", result, who=prof, conn=conn)
 
 
-ACCESS_ROLE_NAMES = {"admin": "Адмін", "hr": "Регіональна команда", "none": "Без доступу"}
+ACCESS_ROLE_NAMES = {"admin": "Адмін", "hr": "Регіональна команда", "kc_lead": "Керівник навчання КЦ",
+                     "kc": "Навчання КЦ", "hr_kc": "HR КЦ", "none": "Без доступу"}
 
 
 @app.post("/api/login")
@@ -357,7 +499,7 @@ def logout():
 @app.get("/api/session")
 def session_status():
     return jsonify({"authenticated": is_authenticated(), "role": current_role(), "user": session.get("user"),
-                    "accessOwner": is_access_owner()})
+                    "accessOwner": is_access_owner(), "kcAccess": bool(is_authenticated() and can_see_kc())})
 
 
 # access rules and the login log («Доступ», admin only — HR never reaches here)
@@ -517,6 +659,9 @@ AUDIT = {
     "upload": lambda d, b, r: ("Завантаження", "Завантажив звіт",
         f"{_upload_name(d)}{' · ' + r.get('streamKey') if d.get('streamType') == 'attestation' else ''} · {d.get('label', '')} · {r.get('rowsCount', 0)} рядків"),
     "upload_employee_history": lambda d, b, r: ("Завантаження", "Завантажив «Історію працівника»", f"{r.get('total', '')} рядків"),
+    "upload_lh_feedback": lambda d, b, r: ("Завантаження", "Завантажив data.json відділу навчання",
+        f"заявок {r.get('apps', 0)}, анкет {r.get('csat', 0)}, учасників Skills HUB {r.get('skills', 0)}, учасників Leader Hub КЦ {r.get('kc', 0)}"),
+    "upload_kc_managers": lambda d, b, r: ("Завантаження", "Завантажив «Навчання керівників КЦ»", f"керівників {r.get('people', 0)}"),
     "upload_company_history": lambda d, b, r: ("Завантаження", "Завантажив «Історію працівника (компанія)»", f"{r.get('total', '')} рядків")
     if r.get("total") else None
         if int(d.get("part") or 0) >= int(d.get("parts") or 1) - 1 else None,
@@ -546,6 +691,14 @@ AUDIT = {
         f"{b.get('name', '')} · {PROG_NAME.get(b.get('program'), b.get('program'))} {b.get('year', '')}"),
     "set_position_config": lambda d, b, r: ("Налаштування", "Класифікував посаду",
         f"{d.get('position', '')} · {d.get('segment') or ''}{' · перша лінія' if d.get('firstLine') else ''}"),
+    "kc_reserve_status": lambda d, b, r: ("Кадровий резерв КЦ", "Змінив статус резерву",
+        f"таб. {d.get('pid', '')} · {d.get('status') or 'автоматично'}"),
+    "kc_reserve_note": lambda d, b, r: ("Кадровий резерв КЦ", "Змінив коментар" if (d.get("note") or "").strip() else "Видалив коментар",
+        f"таб. {d.get('pid', '')}"),
+    "kc_kpi_save": lambda d, b, r: ("KPI КЦ", "Змінив KPI", f"{d.get('half', '')} · {d.get('k', '')}"),
+    "kc_trainings_save": lambda d, b, r: ("Тренінги КЦ", "Змінив тренінг" if d.get("id") else "Додав тренінг",
+        f"{d.get('title', '')} · {d.get('date', '')}"),
+    "kc_trainings_delete": lambda d, b, r: ("Тренінги КЦ", "Видалив тренінг", f"№{d.get('id', '')}"),
     "kpi_manual_save": lambda d, b, r: ("KPI", "Вніс значення KPI", f"{d.get('kpi', '')} · {d.get('period', '')}"),
     "set_category_criteria": lambda d, b, r: ("Налаштування", "Змінив критерії категорій", d.get("position")),
     "create_aep_name_alias": lambda d, b, r: ("AEP", "Об'єднав імена", None),
@@ -577,6 +730,8 @@ def bump_on_write(resp):
             and request.path.startswith("/api/") and not request.path.startswith(("/api/login", "/api/logout")):
         try:
             _bump_data_ver()
+            if request.path.startswith(RESERVE_WRITES):
+                _bump_data_ver("reserve_ver")
         except Exception as e:  # noqa: BLE001
             app.logger.warning("data_ver bump failed: %s", e)
     return resp
@@ -669,13 +824,23 @@ def list_streams():
         "SELECT stream_type, stream_key, MAX(uploaded_at) AS last_updated FROM periods "
         "GROUP BY stream_type, stream_key ORDER BY stream_type, stream_key"
     ).fetchall()
+    kc_ok, kc_only = can_see_kc(), current_role() in KC_VIEW_ROLES
+    # «Завантажити дані вручну»: when each file was last loaded
+    kinds = ["lh_participants", "employee_history", "company_history", "lh_feedback"] + (
+        ["kc_lh_participants", "kc_managers", "kc_start_import"] if kc_ok else [])
+    uploads = {r["kind"]: r["uploaded_at"] for r in conn.execute(
+        f"SELECT kind, uploaded_at FROM data_uploads WHERE kind IN ({','.join('?' * len(kinds))})", kinds)
+    } if current_role() == "admin" else {}
     conn.close()
     streams = [
         {"streamType": r["stream_type"], "streamKey": r["stream_key"], "lastUpdated": r["last_updated"]}
-        for r in rows
+        for r in rows if (kc_ok if r["stream_type"].startswith(KC_PREFIX) else not kc_only)
+        and not (r["stream_type"] == "aep" and current_role() == "hr")
     ]
     projects = sorted({r["stream_key"] for r in rows if r["stream_type"] == "project"})
-    aep_rows = [r for r in rows if r["stream_type"] == "aep"]
+    aep_rows = [r for r in rows if r["stream_type"] == "aep" and not kc_only and current_role() != "hr"]
+    if kc_only:
+        projects = []
     aep_available = bool(aep_rows)
     aep_last_updated = max((r["last_updated"] for r in aep_rows), default=None)
 
@@ -685,6 +850,7 @@ def list_streams():
         "projects": projects,
         "aepAvailable": aep_available,
         "aepLastUpdated": aep_last_updated,
+        "uploads": uploads,
     })
 
 
@@ -711,7 +877,7 @@ def save_lms_period(stream_type, label, raw_rows, project_name=""):
     """Validate, aggregate and store one LMS report period — shared by the
     manual .xls upload and the Feed sync (see /api/feed-sync), so both go
     through exactly the same cleaning and replace-same-label rules."""
-    if stream_type not in ("overall", "attestation", "project"):
+    if stream_type not in ("overall", "attestation", "project") + tuple(KC_STREAM_KEYS):
         raise UploadError("Невідомий тип звіту")
     if not label:
         raise UploadError("Вкажіть період (наприклад: Вересень 2026)")
@@ -736,6 +902,8 @@ def save_lms_period(stream_type, label, raw_rows, project_name=""):
 
         if stream_type == "overall":
             stream_key = "overall"
+        elif stream_type in KC_STREAM_KEYS:
+            stream_key = KC_STREAM_KEYS[stream_type]
         else:
             canonical, dominant_raw = detect_attestation_stream(rows)
             if not canonical:
@@ -748,7 +916,8 @@ def save_lms_period(stream_type, label, raw_rows, project_name=""):
         totals, by_region, by_store, by_position = aggregate(rows)
         dist = distribution(rows)
 
-    unclassified = sorted({r["position"] for r in rows if r["position"]} - _known_positions())
+    # КЦ posts aren't part of the store positions' classification
+    unclassified = [] if stream_type in KC_STREAM_KEYS else sorted({r["position"] for r in rows if r["position"]} - _known_positions())
 
     conn = db.get_db()
     try:
@@ -845,7 +1014,10 @@ def feed_sync():
     login = str(data.get("login") or "").strip()
     password = str(data.get("password") or "")
     att_period = str(data.get("attPeriod") or "").strip()
-    reports = [r for r in (data.get("reports") or ["attestation"]) if r in ("attestation", "sellers", "overall", "trainees")]
+    reports = [r for r in (data.get("reports") or ["attestation"]) if r in ("attestation", "sellers", "overall", "trainees")
+               or (r == "kc" and can_see_kc())]
+    if current_role() in KC_ROLES:  # the КЦ team updates the КЦ reports only
+        reports = [r for r in reports if r == "kc"]
     if not login or not password:
         return jsonify({"error": "Вкажіть логін і пароль Feed"}), 400
     if not re.fullmatch(r"\d{4}-[1-4]", att_period):
@@ -855,7 +1027,7 @@ def feed_sync():
     year, quarter = (int(x) for x in att_period.split("-"))
     label = f"{quarter} квартал {year}"
     period = relative_quarter_period(year, quarter, datetime.date.today())
-    if not period and ("overall" in reports or "sellers" in reports):
+    if not period and ("overall" in reports or "sellers" in reports or "kc" in reports):
         return jsonify({
             "error": "«Все навчання» і атестацію продавців Feed формує лише за поточний або попередній "
                      "квартал — оберіть один із них або завантажте старіший період файлом.",
@@ -864,6 +1036,9 @@ def feed_sync():
     client = FeedClient()
     try:
         client.login(login, password)  # quick; the reports themselves take minutes
+        # as Feed's own page and the dashboard login do: the profile (with the
+        # person's rights) is loaded before the first report is asked for
+        client.profile()
     except FeedError as e:
         return jsonify({"error": str(e)}), 502
     who = dict(session.get("user") or {})
@@ -872,7 +1047,7 @@ def feed_sync():
         return jsonify({"error": "Зараз уже йде оновлення з Feed (можливо, автоматичне після входу) — спробуйте за кілька хвилин"}), 409
     # runs in the background: the proxy in front of the site cuts requests
     # longer than a minute (504); the page polls /api/feed-job/<id>
-    threading.Thread(target=_feed_manual_run, args=(client, job_id, year, quarter, period, reports, label, who), daemon=True).start()
+    _start_job_thread(job_id, _feed_manual_run, client, job_id, year, quarter, period, reports, label, who)
     return jsonify({"ok": True, "jobId": job_id})
 
 
@@ -898,10 +1073,14 @@ def feed_job(job_id):
     conn = db.get_db()
     try:
         r = conn.execute("SELECT * FROM feed_jobs WHERE id = ?", (job_id,)).fetchone()
+        alive = r and conn.execute(f"SELECT 1 FROM feed_jobs WHERE id = ? AND {_JOB_ALIVE}",
+                                   (job_id,) + _job_alive_args()).fetchone()
     finally:
         conn.close()
     if not r:
         return jsonify({"error": "Не знайдено"}), 404
+    if r["status"] == "running" and not alive:  # its worker was restarted
+        return jsonify({"status": "error", "result": {"error": "Оновлення перервалось (сервер перезапустився), спробуйте ще раз"}})
     return jsonify({"status": r["status"], "result": json.loads(r["result"]) if r["result"] else None})
 
 
@@ -944,14 +1123,109 @@ def _skip_summary(skipped):
 
 
 def _report_name(x):
+    if x.get("streamType") == "kc_overall":
+        return "КЦ: Все навчання"
+    if x.get("streamType") == "kc_attestation":
+        return "КЦ: Атестація"
+    if x.get("streamType") == "kc_marks":
+        return "КЦ: Усі призначення"
+    if x.get("streamType") == "kc_trainees":
+        return "КЦ: Стартове навчання"
     if x.get("streamType") == "overall":
         return "Все навчання"
     if x.get("streamType") == "trainees":
         return "Стажери"
+    if x.get("streamType") == "trainees_now":
+        return "Стажуються зараз"
     return f"Атестація: {FEED_ATT_NAMES.get(x.get('attType'), x.get('attType') or '')}"
 
 
+UA_MONTHS = ["січень", "лютий", "березень", "квітень", "травень", "червень", "липень", "серпень",
+             "вересень", "жовтень", "листопад", "грудень"]
+KC_MONTH_NOTE = " · СПП, Аутсорсинг"
+
+
+def kc_att_period_key(label):
+    """A КЦ attestation period label -> (year, end month, kind) for sorting and
+    for telling the unfinished ones: «4 квартал 2026», «листопад 2026 · СПП,
+    Аутсорсинг», «2026 рік»."""
+    m = re.match(r"(\d) квартал (\d{4})", label or "")
+    if m:
+        return int(m.group(2)), int(m.group(1)) * 3, "quarter"
+    m = re.match(r"(\d{4}) рік", label or "")
+    if m:
+        return int(m.group(1)), 12, "year"
+    first = (label or "").split(" ")[0]
+    m = re.search(r"(\d{4})", label or "")
+    if first in UA_MONTHS and m:
+        return int(m.group(1)), UA_MONTHS.index(first) + 1, "month"
+    return 0, 0, "other"
+
+
+def _fetch_kc_att_extra(client, today, errors):
+    """[(label, rows)] — the current and previous month (СПП, Аутсорсинг only),
+    the current year and, until stored, the previous one."""
+    prev_month = today.replace(day=1) - datetime.timedelta(days=1)
+    jobs = [(f"{UA_MONTHS[today.month - 1]} {today.year}{KC_MONTH_NOTE}", "current_month", True),
+            (f"{UA_MONTHS[prev_month.month - 1]} {prev_month.year}{KC_MONTH_NOTE}", "previous_month", True),
+            (f"{today.year} рік", "current_year", False)]
+    conn = db.get_db()
+    try:
+        prev_year = f"{today.year - 1} рік"
+        if not conn.execute("SELECT 1 FROM periods WHERE stream_type = 'kc_marks' AND label = ?", (prev_year,)).fetchone():
+            jobs.append((prev_year, "previous_year", False))
+    finally:
+        conn.close()
+    out = []
+    for label, feed_period, months in jobs:
+        try:
+            rows, everyone = fetch_cc_attestation(client, feed_period, months=months, with_all=True)
+            out.append(("kc_attestation", label, rows))
+            if everyone is not None:  # years: «усі призначення» too
+                out.append(("kc_marks", label, everyone))
+        except FeedError as e:
+            errors.append({"streamType": "kc_attestation", "attType": None, "reason": f"{label}: {e}"})
+    return out
+
+
 FEED_PARTIAL = "У Feed видно менше регіонів або людей, ніж уже є на дашборді — не перезаписано"
+
+
+KC_CSAT_PER_SYNC = 40  # trainee cards read per sync at most (one request each)
+
+
+def _sync_kc_trainees(client):
+    """«Наставництво Контакт-Центр» -> kc_trainees, plus the CSAT answer of
+    whoever has just finished the closing eNPS form (one card each)."""
+    rows = kc_start.feed_trainee_rows(fetch_cc_trainees(client), _cc_unit)
+    conn = db.get_db()
+    try:
+        kc_start.save_feed_trainees(conn, rows)
+        todo = kc_start.csat_candidates(conn, rows)[:KC_CSAT_PER_SYNC]
+        conn.commit()
+    finally:
+        conn.close()
+    answers = []
+    for user_id, name, at in todo:
+        try:
+            card = fetch_cc_newbie(client, user_id)
+        except FeedError:
+            continue
+        score = kc_start.extract_csat(card)
+        if score is None and not answers and os.environ.get("KC_CSAT_DEBUG"):
+            with open(os.path.join(DATA_DIR, "kc_newbie_sample.json"), "w", encoding="utf-8") as f:
+                json.dump(card, f, ensure_ascii=False)
+        if score is not None:
+            answers.append((user_id, name, score, at))
+    if answers:
+        conn = db.get_db()
+        try:
+            for a in answers:
+                kc_start.save_csat(conn, *a)
+            conn.commit()
+        finally:
+            conn.close()
+    return len(rows)
 
 
 def run_feed_sync(client, year, quarter, period, reports, guard=False):
@@ -966,15 +1240,52 @@ def run_feed_sync(client, year, quarter, period, reports, guard=False):
     overall_rows = fetch_overall_report(client, period) if "overall" in reports else None
     months = [(quarter - 1) * 3 + i for i in (1, 2, 3)]
     trainees_by_month = {m: fetch_trainees(client, year, m) for m in months} if "trainees" in reports else {}
+    # КЦ attestation trainings come along with the stores' ones as type "cc":
+    # never a retail report (КЦ attestation comes from «Звіт з АТТ», below)
+    att_reports = [(t, rows) for t, rows in att_reports if t != CC_ATT_TYPE]
+    kc_reports, kc_errors = [], []
+    if "kc" in reports:
+        # Контакт-центр — its own reports; a failure here never spoils the retail ones
+        try:
+            kc_reports.append(("kc_overall", fetch_cc_overall(client, period)))
+        except FeedError as e:
+            kc_errors.append({"streamType": "kc_overall", "attType": None, "reason": str(e)})
+        try:
+            att_rows, all_rows = fetch_cc_attestation(client, period, with_all=True)
+            kc_reports += [("kc_attestation", att_rows), ("kc_marks", all_rows)]
+        except FeedError as e:
+            kc_errors.append({"streamType": "kc_attestation", "attType": None, "reason": str(e)})
+    # retail trainees right now («Стажуються зараз») — a snapshot, so with the current quarter's run only
+    now_saved, now_error = 0, None
+    if "trainees" in reports and period == "current_quarter":
+        try:
+            now_saved = trainees_now.sync(client, db.get_db, guard)
+            if now_saved is None:
+                now_error = FEED_PARTIAL
+        except FeedError as e:
+            now_error = str(e)
+    # КЦ newcomers («Стартове навчання») — with the current quarter's run
+    kc_trainees_saved = None
+    if "kc" in reports and period == "current_quarter":
+        try:
+            kc_trainees_saved = _sync_kc_trainees(client)
+        except FeedError as e:
+            kc_errors.append({"streamType": "kc_trainees", "attType": None, "reason": str(e)})
+    # КЦ attestation by month (СПП, Аутсорсинг) and by year — with the current quarter's run
+    kc_extra = []
+    if "kc" in reports and period == "current_quarter":
+        kc_extra = _fetch_kc_att_extra(client, datetime.date.today(), kc_errors)
 
     saved, skipped = [], []
     partial = FEED_PARTIAL
 
-    def save(stream_type, rows, att_type=None):
+    def save(stream_type, rows, att_type=None, label=label):
         if guard:
             regions = len({str(r.get("region") or "").strip() for r in rows if r.get("region")})
             if stream_type == "overall":
                 key = "overall"
+            elif stream_type in KC_STREAM_KEYS:
+                key = KC_STREAM_KEYS[stream_type]
             else:
                 key, _ = detect_attestation_stream([clean_row(r) for r in rows])
             if key and _looks_partial(regions, len(rows), _stored_coverage(stream_type, key, label)):
@@ -1004,6 +1315,24 @@ def run_feed_sync(client, year, quarter, period, reports, guard=False):
         save("overall", overall_rows)
     elif "overall" in reports:
         skipped.append({"streamType": "overall", "attType": None, "reason": f"У Feed немає занять за {label}"})
+    for stream_type, rows in kc_reports:
+        if rows:
+            save(stream_type, rows)
+        else:
+            skipped.append({"streamType": stream_type, "attType": None,
+                            "reason": f"У Feed немає {'атестаційних ' if stream_type == 'kc_attestation' else ''}занять КЦ за {label}"})
+    for extra_type, extra_label, rows in kc_extra:
+        if rows:
+            save(extra_type, rows, label=extra_label)
+    skipped.extend(kc_errors)
+    if kc_trainees_saved:
+        saved.append({"streamType": "kc_trainees", "attType": None, "streamKey": "Стартове навчання КЦ",
+                      "rowsCount": kc_trainees_saved, "unclassifiedPositions": []})
+    if now_saved:
+        saved.append({"streamType": "trainees_now", "attType": None, "streamKey": "Стажуються зараз",
+                      "rowsCount": now_saved, "unclassifiedPositions": []})
+    elif now_error:
+        skipped.append({"streamType": "trainees_now", "attType": None, "reason": now_error})
     if trainees_by_month:
         if guard:
             conn = db.get_db()
@@ -1029,8 +1358,52 @@ def run_feed_sync(client, year, quarter, period, reports, guard=False):
 # session that login just opened — the password is not kept. At most once
 # per FEED_AUTO_HOURS, one run at a time.
 FEED_AUTO_HOURS = float(os.environ.get("FEED_AUTO_HOURS", "6"))
-FEED_AUTO_REPORTS = ["attestation", "sellers", "overall", "trainees"]
+FEED_AUTO_REPORTS = ["attestation", "sellers", "overall", "trainees", "kc"]
 FEED_JOB_STALE_MIN = 30  # a «running» job older than this is treated as dead
+# the running thread marks beat_at every FEED_JOB_BEAT_SEC; a job whose worker
+# was restarted (deploy, out of memory) stops beating and is dead after
+# FEED_JOB_DEAD_SEC instead of showing «Оновлюю дані з Feed…» for half an hour
+FEED_JOB_BEAT_SEC = 30
+FEED_JOB_DEAD_SEC = 180
+
+
+def _ago(seconds):
+    return (datetime.datetime.utcnow() - datetime.timedelta(seconds=seconds)).isoformat(timespec="seconds") + "Z"
+
+
+# a job counts as running while it is younger than FEED_JOB_STALE_MIN and its
+# thread is alive (beat_at fresh; an old row without beat_at — by started_at)
+_JOB_ALIVE = "status = 'running' AND started_at >= ? AND COALESCE(beat_at, started_at) >= ?"
+
+
+def _job_alive_args():
+    return (_ago(FEED_JOB_STALE_MIN * 60), _ago(FEED_JOB_DEAD_SEC))
+
+
+def _start_job_thread(job_id, target, *args):
+    """Run a Feed job in the background with a heartbeat next to it."""
+    stop = threading.Event()
+
+    def beat():
+        while not stop.wait(FEED_JOB_BEAT_SEC):
+            try:
+                conn = db.get_db()
+                try:
+                    conn.execute("UPDATE feed_jobs SET beat_at = ? WHERE id = ? AND status = 'running'", (_now(), job_id))
+                    conn.commit()
+                finally:
+                    conn.close()
+            except Exception:  # noqa: BLE001 — a busy DB: the next beat will do
+                pass
+
+    def run():
+        try:
+            target(*args)
+        finally:
+            stop.set()
+
+    threading.Thread(target=beat, daemon=True).start()
+    threading.Thread(target=run, daemon=True).start()
 
 
 def _job_start(kind, who):
@@ -1038,12 +1411,14 @@ def _job_start(kind, who):
     conn = db.get_db()
     try:
         conn.execute("BEGIN IMMEDIATE")
-        since = (datetime.datetime.utcnow() - datetime.timedelta(minutes=FEED_JOB_STALE_MIN)).isoformat(timespec="seconds") + "Z"
-        if conn.execute("SELECT 1 FROM feed_jobs WHERE status = 'running' AND started_at >= ?", (since,)).fetchone():
+        if conn.execute(f"SELECT 1 FROM feed_jobs WHERE {_JOB_ALIVE}", _job_alive_args()).fetchone():
             conn.rollback()
             return None
-        cur = conn.execute("INSERT INTO feed_jobs (kind, status, started_at, by_login) VALUES (?, 'running', ?, ?)",
-                           (kind, _now(), (who or {}).get("login")))
+        # dead jobs (their worker was restarted) are closed so they don't hang as «running»
+        conn.execute("UPDATE feed_jobs SET status = 'error', finished_at = ?, result = ? WHERE status = 'running'",
+                     (_now(), json.dumps({"error": "Оновлення перервалось (сервер перезапустився), спробуйте ще раз"}, ensure_ascii=False)))
+        cur = conn.execute("INSERT INTO feed_jobs (kind, status, started_at, by_login, beat_at) VALUES (?, 'running', ?, ?, ?)",
+                           (kind, _now(), (who or {}).get("login"), _now()))
         conn.commit()
         return cur.lastrowid
     finally:
@@ -1061,11 +1436,10 @@ def _job_finish(job_id, status, result):
 
 
 def _job_running(kind=None):
-    since = (datetime.datetime.utcnow() - datetime.timedelta(minutes=FEED_JOB_STALE_MIN)).isoformat(timespec="seconds") + "Z"
     conn = db.get_db()
     try:
-        q = "SELECT 1 FROM feed_jobs WHERE status = 'running' AND started_at >= ?" + (" AND kind = ?" if kind else "")
-        return bool(conn.execute(q, (since, kind) if kind else (since,)).fetchone())
+        q = f"SELECT 1 FROM feed_jobs WHERE {_JOB_ALIVE}" + (" AND kind = ?" if kind else "")
+        return bool(conn.execute(q, _job_alive_args() + ((kind,) if kind else ())).fetchone())
     finally:
         conn.close()
 
@@ -1114,7 +1488,7 @@ def maybe_start_feed_auto(client, who):
     job_id = _job_start("auto", who)
     if not job_id:
         return False
-    threading.Thread(target=_feed_auto_run, args=(client, who, job_id), daemon=True).start()
+    _start_job_thread(job_id, _feed_auto_run, client, who, job_id)
     return True
 
 
@@ -1184,6 +1558,32 @@ def _mark_upload(conn, kind, rows):
         "ON CONFLICT(kind) DO UPDATE SET rows = excluded.rows, uploaded_at = excluded.uploaded_at",
         (kind, rows, datetime.datetime.utcnow().isoformat() + "Z"),
     )
+
+
+@app.post("/api/upload-lh-feedback")
+def upload_lh_feedback():
+    """The training team's data.json, picked out in the browser: applications and
+    CSAT answers (`lhapps`, `csat`: Leader Hub 1.0 / 2.0, Skills HUB) and the
+    Skills HUB participants (`skills`)."""
+    data = request.get_json(silent=True) or {}
+    conn = db.get_db()
+    try:
+        with_kc = can_see_kc()  # the КЦ part of the file: only for those who see the КЦ
+        res = lh_feedback.import_file(conn, data, with_kc)
+        res["kc"] = kc_reserve.import_team(conn, data.get("kc")) if with_kc else 0
+        res["skills"] = skills.import_file(conn, data.get("skills"))
+        if not any(res.values()):
+            conn.rollback()
+            return jsonify({"error": "У файлі немає заявок (lhapps), анкет (csat) чи учасників Skills HUB (skills)"}), 400
+        _mark_upload(conn, "lh_feedback", res["apps"] + res["csat"])
+        if res["kc"]:
+            _mark_upload(conn, "kc_lh_team", res["kc"])
+        if res["skills"]:
+            _mark_upload(conn, "skills", res["skills"])
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify({"ok": True, **res})
 
 
 @app.post("/api/upload-lh-participants")
@@ -1669,27 +2069,94 @@ _RESERVE_CACHE = {"key": None, "data": None}
 _reserve_lock = threading.Lock()
 
 
-def _data_ver(conn):
-    r = conn.execute("SELECT value FROM app_meta WHERE key = 'data_ver'").fetchone()
+# writes that change what reserve.lh_dataset reads (employee / company history,
+# LH participants and streams, reserve statuses and notes, the store map) —
+# only they drop the reserve cache; other writes (Feed sync, attestation,
+# AEP…) leave it, so «Кадровий резерв» is not recomputed for nothing
+RESERVE_WRITES = ("/api/upload-lh-participants", "/api/upload-employee-history", "/api/upload-company-history",
+                  "/api/lh-streams", "/api/lh-participants", "/api/reserve-status", "/api/reserve-note")
+
+
+def _data_ver(conn, key="data_ver"):
+    r = conn.execute("SELECT value FROM app_meta WHERE key = ?", (key,)).fetchone()
     return r["value"] if r else 0
 
 
-def _bump_data_ver():
+def _bump_data_ver(key="data_ver"):
     conn = db.get_db()
     try:
-        conn.execute("INSERT INTO app_meta (key, value) VALUES ('data_ver', 1) "
-                     "ON CONFLICT(key) DO UPDATE SET value = value + 1")
+        conn.execute("INSERT INTO app_meta (key, value) VALUES (?, 1) "
+                     "ON CONFLICT(key) DO UPDATE SET value = value + 1", (key,))
         conn.commit()
     finally:
         conn.close()
 
 
+RESERVE_CACHE_FILE = os.path.join(DATA_DIR, "reserve_cache.json")
+
+
 def _reserve_dataset(conn, as_of):
-    key = (_data_ver(conn), as_of)
+    """The reserve dataset, computed once for all gunicorn workers: the first
+    worker to need a new version computes it under a file lock and leaves it in
+    data/reserve_cache.json (~1 MB); the other one waits and reads that instead
+    of computing too. Two workers computing at once after a status change ran
+    the server out of memory (2026-12-04)."""
+    key = [_data_ver(conn, "reserve_ver"), as_of.isoformat() if as_of else None]
     with _reserve_lock:
-        if _RESERVE_CACHE["key"] != key:
-            _RESERVE_CACHE.update(key=key, data=reserve.lh_dataset(conn, as_of))
-        return _RESERVE_CACHE["data"]
+        if _RESERVE_CACHE["key"] == key:
+            return _RESERVE_CACHE["data"]
+        data = None
+        try:
+            import fcntl
+            lock = open(RESERVE_CACHE_FILE + ".lock", "w")
+        except (ImportError, OSError):
+            fcntl = lock = None
+        try:
+            if lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                with open(RESERVE_CACHE_FILE, encoding="utf-8") as f:
+                    cached = json.load(f)
+                if cached.get("key") == key:
+                    data = cached["data"]
+            except (OSError, ValueError, KeyError):
+                pass
+            if data is None:
+                data = reserve.lh_dataset(conn, as_of)
+                tmp = f"{RESERVE_CACHE_FILE}.{os.getpid()}.tmp"
+                try:
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        json.dump({"key": key, "data": data}, f, ensure_ascii=False)
+                    os.replace(tmp, RESERVE_CACHE_FILE)
+                except OSError as e:
+                    app.logger.warning("reserve cache not written: %s", e)
+        finally:
+            if lock:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                lock.close()
+        _RESERVE_CACHE.update(key=key, data=data)
+        return data
+
+
+@app.get("/api/skills")
+def skills_view():
+    """«Skills HUB» (FEED +): administrators and the regional team (people of its
+    regions, the other regions as totals; no comments' text)."""
+    conn = db.get_db()
+    try:
+        up = {r["kind"]: r["uploaded_at"] for r in conn.execute(
+            "SELECT kind, uploaded_at FROM data_uploads WHERE kind IN ('employee_history', 'skills')")}
+        # «зараз» = the day the employee history was exported (as in /api/reserve)
+        today = (up.get("employee_history") or datetime.date.today().isoformat())[:10]
+        limited = user_regions() is not None
+        data = skills.dataset(conn, today, region_allowed if limited else None)
+        data.update(today=today, uploadedAt=up.get("skills"),
+                    feedback=lh_feedback.view(conn, current_role() == "admin", (lh_feedback.SKILLS,)))
+        for o in data["feedback"]["scores"]:
+            o["other"] = limited and not region_allowed(o["reg"])  # only in the comparison by regions
+    finally:
+        conn.close()
+    return jsonify(data)
 
 
 @app.get("/api/reserve")
@@ -1710,12 +2177,444 @@ def reserve_view():
     data["statuses"] = reserve.PROGRAM_STATUSES
     data["lh2OnlyStatuses"] = sorted(reserve.LH2_ONLY_STATUSES)
     data["reserveStatuses"] = reserve.RESERVE_MANUAL_STATUSES
+    data["feedback"] = lh_feedback.view(conn, current_role() == "admin")
     # admin-only comments on participants: the regional team never gets them
     data["adminNotes"] = {} if current_role() != "admin" else {
         r["key"]: {"note": r["note"], "at": r["updated_at"], "by": r["updated_by"] or ""}
         for r in conn.execute("SELECT key, note, updated_at, updated_by FROM admin_notes")}
     conn.close()
     return jsonify(data)
+
+
+# ---------- Кадровий резерв КЦ («Leader Hub КЦ», see kc_reserve.py) ----------
+
+def _kc_text(v, limit=500):
+    return " ".join(str(v if v is not None else "").split())[:limit]
+
+
+@app.post("/api/upload-kc-lh")
+def upload_kc_lh():
+    """The «Leader Hub КЦ» file (application form + selection / training
+    columns): replaces the participants of the years in the file."""
+    data = request.get_json(silent=True) or {}
+    rows = [r for r in (data.get("participants") or []) if _kc_text(r.get("name"))]
+    if not rows:
+        return jsonify({"error": "У файлі не знайдено учасників"}), 400
+
+    def num(v):
+        try:
+            return float(str(v).replace(",", ".").replace("%", "").strip())
+        except (TypeError, ValueError):
+            return None
+
+    def year_of(r):
+        try:
+            y = int(str(r.get("year") or "")[:4])
+            return y if 2020 <= y <= 2100 else None
+        except ValueError:
+            return None
+
+    clean = []
+    for r in rows:
+        y = year_of(r) or datetime.date.today().year
+        q = num(r.get("quality"))
+        clean.append((y, _kc_text(r.get("name"), 200), ";".join(kc_reserve.split_tabs(r.get("tab"))),
+                      _kc_text(r.get("direction"), 100), _kc_text(r.get("position"), 200), _kc_text(r.get("manager"), 200),
+                      _kc_text(r.get("category"), 50), q if q is None or q > 1.5 else q * 100,
+                      _kc_text(r.get("selection"), 100), _kc_text(r.get("status"), 100), _kc_text(r.get("comment")),
+                      _kc_text(r.get("comment2")), _kc_text(r.get("practical"), 100), _kc_text(r.get("appliedAt"), 30)))
+    years = sorted({c[0] for c in clean})
+    conn = db.get_db()
+    try:
+        conn.execute("BEGIN")
+        conn.executemany("DELETE FROM kc_lh_participants WHERE year = ?", [(y,) for y in years])
+        conn.executemany(
+            "INSERT INTO kc_lh_participants (year, name, tabs, direction, position, manager, category, quality, "
+            "selection, status, comment, comment2, practical, applied_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", clean)
+        for y in years:
+            conn.execute("INSERT OR IGNORE INTO kc_lh_streams (year) VALUES (?)", (y,))
+        _mark_upload(conn, "kc_lh_participants", len(clean))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return jsonify({"ok": True, "participants": len(clean), "years": years})
+
+
+@app.put("/api/kc-lh-stream")
+def kc_lh_stream():
+    data = request.get_json(silent=True) or {}
+    try:
+        year = int(data.get("year"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Не вказано потік"}), 400
+    dates = []
+    for k in ("dateStart", "dateEnd"):
+        v = str(data.get(k) or "").strip()
+        if v:
+            try:
+                datetime.date.fromisoformat(v)
+            except ValueError:
+                return jsonify({"error": "Невірна дата"}), 400
+        dates.append(v or None)
+    if dates[0] and dates[1] and dates[1] < dates[0]:
+        return jsonify({"error": "Завершення раніше за старт"}), 400
+    conn = db.get_db()
+    conn.execute("INSERT INTO kc_lh_streams (year, date_start, date_end) VALUES (?,?,?) "
+                 "ON CONFLICT(year) DO UPDATE SET date_start = excluded.date_start, date_end = excluded.date_end",
+                 (year, *dates))
+    conn.commit()
+    conn.close()
+    return jsonify({"ok": True})
+
+
+def _kc_auto_potential(conn, pid):
+    """«ІПР» in the person's latest Leader Hub КЦ participation."""
+    best = None
+    for r in conn.execute("SELECT year, tabs, status FROM kc_lh_participants"):
+        tabs = kc_reserve.split_tabs(r["tabs"])
+        if tabs and tabs[-1] == pid and (best is None or r["year"] >= best["year"]):
+            best = r
+    return bool(best and best["status"] == "ІПР")
+
+
+@app.put("/api/kc-reserve-status")
+def kc_reserve_status():
+    """«Потенційний» / «Кадровий резерв» / «Не в резерві» by hand; empty status
+    clears it. HR КЦ: only the potentials (add, keep, remove), as HR in the stores."""
+    data = request.get_json(silent=True) or {}
+    pid = str(data.get("pid") or "").strip()
+    status = str(data.get("status") or "").strip()
+    note = _kc_text(data.get("note"))
+    if not pid:
+        return jsonify({"error": "Не вказано працівника"}), 400
+    if status and status not in kc_reserve.MANUAL_STATUSES:
+        return jsonify({"error": "Невідомий статус"}), 400
+    conn = db.get_db()
+    try:
+        marks = ",".join("?" * len(kc_reserve.KC_UNITS))
+        last = conn.execute(f"SELECT position, unit, status, date_end FROM company_history WHERE tab = ? "
+                            f"ORDER BY date_start DESC LIMIT 1", (pid,)).fetchone()
+        if not last or not conn.execute(f"SELECT 1 FROM company_history WHERE tab = ? AND unit IN ({marks}) LIMIT 1",
+                                        (pid, *kc_reserve.KC_UNITS)).fetchone():
+            return jsonify({"error": "Працівника КЦ не знайдено в історії компанії"}), 404
+        cur = conn.execute("SELECT status FROM kc_reserve_status WHERE pid = ?", (pid,)).fetchone()
+        cur = cur["status"] if cur else None
+        if current_role() == "hr_kc":
+            ok = (status == "Потенційний" and cur in (None, "Потенційний", "Не в резерві")) \
+                or (status == "" and cur == "Потенційний") \
+                or (status == "Не в резерві" and cur in (None, "Потенційний") and _kc_auto_potential(conn, pid))
+            if not ok:
+                return jsonify({"error": "Можна змінювати лише потенційних"}), 403
+        if status == "Потенційний" and cur != "Потенційний" and not _kc_auto_potential(conn, pid):
+            # a new potential: works in the КЦ now, one level below a target post
+            rank = kc_reserve.kc_rank(last["position"]) if last["unit"] in kc_reserve.KC_UNITS else 0
+            if last["status"] == "Звільнений" or rank not in {t["rank"] - 1 for t in kc_reserve.TARGETS}:
+                return jsonify({"error": f"{kc_reserve.position_name(last['position'])}: не розглядаємо як потенційного"}), 400
+        if not status:
+            conn.execute("DELETE FROM kc_reserve_status WHERE pid = ?", (pid,))
+        else:
+            conn.execute(
+                "INSERT INTO kc_reserve_status (pid, status, note, updated_at, updated_by) VALUES (?,?,?,?,?) "
+                "ON CONFLICT(pid) DO UPDATE SET status = excluded.status, note = excluded.note, "
+                "updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+                (pid, status, note, datetime.datetime.utcnow().isoformat() + "Z", current_user_label()))
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify({"ok": True})
+
+
+@app.put("/api/kc-reserve-note")
+def kc_reserve_note():
+    """Comment on a person in the КЦ reserve — the КЦ team and HR КЦ; empty removes."""
+    data = request.get_json(silent=True) or {}
+    pid = str(data.get("pid") or "").strip()
+    note = str(data.get("note") or "").strip()[:500]
+    if not pid:
+        return jsonify({"error": "Не вказано працівника"}), 400
+    conn = db.get_db()
+    try:
+        if note:
+            conn.execute("INSERT INTO kc_reserve_notes (pid, note, updated_at, updated_by) VALUES (?,?,?,?) "
+                         "ON CONFLICT(pid) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at, "
+                         "updated_by = excluded.updated_by", (pid, note, _now(), current_user_label() or None))
+        else:
+            conn.execute("DELETE FROM kc_reserve_notes WHERE pid = ?", (pid,))
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify({"ok": True})
+
+
+@app.get("/api/kc-reserve")
+def kc_reserve_view():
+    conn = db.get_db()
+    try:
+        # «as of» = when the company history was uploaded (see reserve_view)
+        up = conn.execute("SELECT uploaded_at FROM data_uploads WHERE kind = 'company_history'").fetchone()
+        as_of = datetime.date.fromisoformat(up["uploaded_at"][:10]) if up else None
+        data = kc_reserve.kc_dataset(conn, as_of)
+        data["uploads"] = {r["kind"]: {"rows": r["rows"], "uploadedAt": r["uploaded_at"]}
+                           for r in conn.execute("SELECT kind, rows, uploaded_at FROM data_uploads "
+                                                 "WHERE kind IN ('kc_lh_participants', 'company_history')")}
+        data["manualStatuses"] = kc_reserve.MANUAL_STATUSES
+        data["feedback"] = lh_feedback.view(conn, current_role() == "admin", (lh_feedback.KC,))
+        data["canAdmin"] = current_role() in KC_ROLES or is_access_owner()
+    finally:
+        conn.close()
+    return jsonify(data)
+
+
+# ---------- «Стартове навчання» КЦ (see kc_start.py) ----------
+
+@app.get("/api/kc-managers")
+def kc_managers_view():
+    conn = db.get_db()
+    try:
+        data = kc_managers.dataset(conn)
+        up = conn.execute("SELECT uploaded_at FROM data_uploads WHERE kind = 'kc_managers'").fetchone()
+        data["uploadedAt"] = up["uploaded_at"] if up else None
+    finally:
+        conn.close()
+    return jsonify(data)
+
+
+@app.post("/api/upload-kc-managers")
+def upload_kc_managers():
+    """`const DATA` of the training team's page kc-managers.html (picked out in the browser)."""
+    data = request.get_json(silent=True)
+    conn = db.get_db()
+    try:
+        res = kc_managers.import_file(conn, data if isinstance(data, dict) else {})
+        if not res["rows"]:
+            conn.rollback()
+            return jsonify({"error": "У файлі немає результатів навчання керівників КЦ"}), 400
+        _mark_upload(conn, "kc_managers", res["people"])
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify({"ok": True, **res})
+
+
+@app.get("/api/kc-start")
+def kc_start_view():
+    conn = db.get_db()
+    try:
+        data = kc_start.dataset(conn)
+        data["uploads"] = {r["kind"]: {"rows": r["rows"], "uploadedAt": r["uploaded_at"]}
+                           for r in conn.execute("SELECT kind, rows, uploaded_at FROM data_uploads "
+                                                 "WHERE kind IN ('kc_start_import')")}
+        seen = conn.execute("SELECT MAX(seen_at) AS at FROM kc_trainees").fetchone()
+        data["feedAt"] = seen["at"] if seen else None
+    finally:
+        conn.close()
+    return jsonify(data)
+
+
+@app.post("/api/upload-kc-start")
+def upload_kc_start():
+    """window.DATA of the customer's «Дашборд навчання КЦ.html» (extracted in the browser)."""
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data.get("hist"), list) or not isinstance(data.get("trainees"), list):
+        return jsonify({"error": "У файлі немає даних стартового навчання (hist, trainees)"}), 400
+    conn = db.get_db()
+    try:
+        conn.execute("BEGIN")
+        res = kc_start.import_customer(conn, data, current_user_label())
+        _mark_upload(conn, "kc_start_import", res["groups"])
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return jsonify({"ok": True, **res})
+
+
+@app.put("/api/kc-start-status")
+def kc_start_status():
+    data = request.get_json(silent=True) or {}
+    key = kc_start.name_key(data.get("key"))
+    status = _kc_text(data.get("status"), 50)
+    if status and status not in kc_start.STATUSES:
+        return jsonify({"error": "Невідомий статус"}), 400
+    vals = (status or None, _kc_text(data.get("why")) or None, _kc_text(data.get("mgr"), 200) or None,
+            _kc_text(data.get("hr"), 200) or None)
+    conn = db.get_db()
+    try:
+        if not conn.execute("SELECT 1 FROM kc_trainees WHERE key = ?", (key,)).fetchone():
+            return jsonify({"error": "Стажера не знайдено"}), 404
+        if not any(vals):
+            conn.execute("DELETE FROM kc_trainee_status WHERE key = ?", (key,))
+        else:
+            conn.execute(
+                "INSERT INTO kc_trainee_status (key, status, why, mgr, hr, updated_at, updated_by) VALUES (?,?,?,?,?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET status = excluded.status, why = excluded.why, mgr = excluded.mgr, "
+                "hr = excluded.hr, updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+                (key, *vals, datetime.datetime.utcnow().isoformat() + "Z", current_user_label()))
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify({"ok": True})
+
+
+@app.put("/api/kc-start-bi")
+def kc_start_bi():
+    data = request.get_json(silent=True) or {}
+    bi = {}
+    for k in kc_start.BI_FIELDS:
+        v = data.get(k)
+        if v in (None, ""):
+            bi[k] = None
+            continue
+        try:
+            bi[k] = float(str(v).replace(",", "."))
+        except ValueError:
+            return jsonify({"error": "Невірне число"}), 400
+        if bi[k] < 0:
+            return jsonify({"error": "Невірне число"}), 400
+    as_of = str(data.get("asOf") or "").strip()
+    if as_of:
+        try:
+            datetime.date.fromisoformat(as_of)
+        except ValueError:
+            return jsonify({"error": "Невірна дата"}), 400
+    bi["asOf"] = as_of or None
+    conn = db.get_db()
+    try:
+        kc_start.set_value(conn, "bi", bi, current_user_label())
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify({"ok": True})
+
+
+# ---------- KPI КЦ і журнал тренінгів (see kc_kpi.py) ----------
+
+def can_edit_kc_kpi():
+    return current_role() == "kc_lead" or is_access_owner()
+
+
+def _kc_half(v):
+    v = str(v or "")
+    return v if v in dict(kc_kpi.HALVES) else None
+
+
+@app.get("/api/kc-kpi")
+def kc_kpi_view():
+    half = _kc_half(request.args.get("half") or kc_kpi.HALVES[0][0])
+    if not half:
+        return jsonify({"error": "Невірне півріччя"}), 400
+    conn = db.get_db()
+    try:
+        data = kc_kpi.compute(conn, half)
+    finally:
+        conn.close()
+    data["canEdit"] = can_edit_kc_kpi()
+    return jsonify(data)
+
+
+@app.put("/api/kc-kpi")
+def kc_kpi_save():
+    if not can_edit_kc_kpi():
+        return jsonify({"error": "KPI КЦ змінює лише керівник навчання КЦ"}), 403
+    data = request.get_json(silent=True) or {}
+    half, k, v = _kc_half(data.get("half")), str(data.get("k") or ""), data.get("v")
+    if not half or not kc_kpi.valid_key(k):
+        return jsonify({"error": "Невірне півріччя або поле"}), 400
+    kind = k.split(":")[0]
+    try:
+        if v in (None, "") or v == {}:
+            v = None
+        elif kind == "manual":
+            v = float(str(v).replace(",", "."))
+            if not 0 <= v <= 100:
+                raise ValueError
+        elif kind == "t":
+            out = {}
+            for f in ("t", "w"):
+                x = (v or {}).get(f)
+                if x not in (None, ""):
+                    x = float(str(x).replace(",", "."))
+                    if not 0 <= x <= 100:
+                        raise ValueError
+                    out[f] = x
+            v = out or None
+        elif kind == "focus":
+            if not isinstance(v, list) or not all(isinstance(x, str) and "|" in x for x in v):
+                raise ValueError
+            v = sorted(set(x[:300] for x in v))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Невірне значення (0–100)"}), 400
+    conn = db.get_db()
+    try:
+        kc_kpi.save(conn, half, k, v, current_user_label(), _now())
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify({"ok": True})
+
+
+@app.get("/api/kc-trainings")
+def kc_trainings_list():
+    conn = db.get_db()
+    try:
+        items = kc_kpi.trainings(conn)
+    finally:
+        conn.close()
+    login = str((session.get("user") or {}).get("login") or "").lower()
+    lead = can_edit_kc_kpi()
+    for t in items:
+        t["canDelete"] = lead or (bool(login) and str(t.get("createdLogin") or "").lower() == login)
+    return jsonify({"items": items, "doneOptions": list(kc_kpi.TRN_DONE)})
+
+
+@app.post("/api/kc-trainings")
+@app.put("/api/kc-trainings")
+def kc_trainings_save():
+    data = request.get_json(silent=True) or {}
+    try:
+        t = kc_kpi.clean_training(data)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    conn = db.get_db()
+    try:
+        if request.method == "POST":
+            cur = conn.execute("INSERT INTO kc_trainings (data, created_by, created_login, created_at) VALUES (?,?,?,?)",
+                               (json.dumps(t, ensure_ascii=False), current_user_label(),
+                                (session.get("user") or {}).get("login"), _now()))
+            tid = cur.lastrowid
+        else:
+            tid = data.get("id")
+            if not conn.execute("SELECT 1 FROM kc_trainings WHERE id = ?", (tid,)).fetchone():
+                return jsonify({"error": "Тренінг не знайдено"}), 404
+            conn.execute("UPDATE kc_trainings SET data = ?, updated_at = ?, updated_by = ? WHERE id = ?",
+                         (json.dumps(t, ensure_ascii=False), _now(), current_user_label(), tid))
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify({"ok": True, "id": tid})
+
+
+@app.delete("/api/kc-trainings")
+def kc_trainings_delete():
+    data = request.get_json(silent=True) or {}
+    conn = db.get_db()
+    try:
+        r = conn.execute("SELECT created_login FROM kc_trainings WHERE id = ?", (data.get("id"),)).fetchone()
+        if not r:
+            return jsonify({"error": "Тренінг не знайдено"}), 404
+        login = str((session.get("user") or {}).get("login") or "").lower()
+        if not (can_edit_kc_kpi() or (login and str(r["created_login"] or "").lower() == login)):
+            return jsonify({"error": "Видалити може автор запису або керівник навчання КЦ"}), 403
+        conn.execute("DELETE FROM kc_trainings WHERE id = ?", (data.get("id"),))
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify({"ok": True})
 
 
 _KPI_PERIOD_RE = re.compile(r"\d{4}-(H[12]|Q[1-4])")
@@ -1806,10 +2705,23 @@ def trainees_list():
             "status": status, "dateStart": r["date_start"], "dateEndPlan": r["date_end_plan"],
             "mentor": tutor.get("fio_full") or tutor.get("fio"), "mentorPosition": tutor.get("position"),
             "examMark": (e.get("pps") or {}).get("final_test_mark"),
+            # COMFY START: the ППС programme's progress and the sales start
+            "progress": (e.get("pps") or {}).get("progress"),
+            "salesStart": (e.get("process") or {}).get("date_start_sales"),
             "reasons": trainee_failure_reasons(e) if status == "fail" else reasons,
         })
     synced = max((r["synced_at"] for r in rows), default=None)
     return jsonify({"trainees": out, "syncedAt": synced})
+
+
+@app.get("/api/trainees-now")
+def trainees_now_list():
+    keys = user_regions()
+    conn = db.get_db()
+    try:
+        return jsonify(trainees_now.dataset(conn, None if keys is None else (lambda reg: region_key(reg) in keys)))
+    finally:
+        conn.close()
 
 
 def save_trainees(year, trainees_by_month):
@@ -3036,7 +3948,25 @@ def periods():
             f"WHERE stream_type = ? AND stream_key = ? {order_sql}",
             (stream_type, stream_key),
         ).fetchall()
+    if stream_type == "kc_overall" and rows:
+        # the stored totals have an unpassed lesson as 0% — see _detail_source
+        ids = [r["id"] for r in rows]
+        source_sql, params = _detail_source({"streamType": stream_type}, ids)
+        scores = {r["period_id"]: (r["s"], r["n"]) for r in conn.execute(
+            f"SELECT period_id, TOTAL(score) AS s, COUNT(*) AS n FROM {source_sql} "
+            f"WHERE has_score AND assigned > 0 AND period_id IN ({','.join('?' for _ in ids)}) GROUP BY period_id", params + ids)}
+        rows = [db.row_to_dict(r) for r in rows]
+        for r in rows:
+            s, n = scores.get(r["id"], (0, 0))
+            r["totals_json"] = json.dumps({**json.loads(r["totals_json"]), "scoreSum": s, "scoreCount": n})
     conn.close()
+    kc_att = stream_type == "kc_attestation"
+    if kc_att:
+        # years, then quarters, then months; «current» — still running (not
+        # counted as «Останній завершений»)
+        today = datetime.date.today()
+        kind_order = {"year": 0, "quarter": 1, "month": 2, "other": 3}
+        rows = sorted(rows, key=lambda r: (kind_order[kc_att_period_key(r["label"])[2]], kc_att_period_key(r["label"])[:2]))
     out = []
     for r in rows:
         totals = json.loads(r["totals_json"])
@@ -3070,6 +4000,11 @@ def periods():
             "year": r["period_year"],
             "quarter": r["period_quarter"],
         })
+        if kc_att:
+            y, end_month, kind = kc_att_period_key(r["label"])
+            out[-1]["kind"] = kind
+            # unfinished: the period has not ended yet
+            out[-1]["current"] = (y, end_month) >= (today.year, today.month) if kind != "year" else y >= today.year
     return jsonify({"periods": out})
 
 
@@ -3119,16 +4054,32 @@ def latest():
 
 # ---------- shared filtering (summary + employee table both work off a chosen period's detail rows) ----------
 
-def _detail_source(args):
+def _detail_source(args, ids=()):
     """FROM-clause for the summary / employee table: the per-person details
     table, or — with ?topic= — that one topic's per-person rows from
     detail_topics, reshaped into the same columns (assigned 1, completed /
     progress = passed or not, score = the topic's mark) so _build_where and
     aggregate() work on it unchanged. has_score keeps a passed topic with no
-    test (mark NULL) out of the average score instead of counting it as 0%."""
+    test (mark NULL) out of the average score instead of counting it as 0%.
+
+    Score of lessons, retail and КЦ (agreed 2026-12-23): the average mark over the topics the
+    person passed; what isn't passed is what «Залученість» shows, so it doesn't
+    lower the score. Nothing passed — no score. People without topics (sellers'
+    АТТ, a quarter uploaded by file) keep the score of their report, and so do
+    КЦ «усі призначення» / attestation: Feed gives only their totals."""
     topic = (args.get("topic") or "").strip()
     if not topic:
-        return "details", []
+        if args.get("streamType") not in ("overall", "attestation", "kc_overall") or not ids:
+            return "details", []
+        return (
+            "(SELECT d.period_id, d.region, d.store, d.position, d.name, d.assigned, d.completed, d.progress, "
+            "CASE WHEN t.name IS NULL THEN d.score ELSE COALESCE(t.avg_mark, 0.0) END AS score, "
+            "CASE WHEN t.name IS NULL THEN d.progress > 0 ELSE t.avg_mark IS NOT NULL END AS has_score, NULL AS done_at "
+            "FROM details d LEFT JOIN (SELECT period_id, name, store, position, AVG(mark) AS avg_mark FROM detail_topics "
+            f"WHERE period_id IN ({','.join('?' for _ in ids)}) GROUP BY period_id, name, store, position) t "
+            "ON t.period_id = d.period_id AND t.name = d.name AND t.store = d.store AND t.position = d.position)",
+            list(ids),
+        )
     return (
         "(SELECT period_id, region, store, position, name, 1.0 AS assigned, "
         "CASE WHEN done_at IS NOT NULL THEN 1.0 ELSE 0.0 END AS completed, "
@@ -3181,7 +4132,14 @@ def _resolve_scope(conn, stream_type, stream_key, period_id):
     normal stream that's just the one period. For attestation "Усі посади"
     `period` is a stand-in for the whole group sharing the chosen period's
     label (latest-uploaded label by default), and stream_by_period maps each
-    member period to its position (stream_key)."""
+    member period to its position (stream_key).
+    period_id 'y2026' (retail «Все навчання» / «Атестація») — the whole year,
+    see year_scope: from here on this connection reads the year's rows."""
+    year = year_scope.parse(period_id)
+    if year:
+        found = stream_type in ("overall", "attestation") and year_scope.build(
+            conn, stream_type, None if _is_all_attestation(stream_type, stream_key) else stream_key, year)
+        return found[:3] if found else (None, [], {})
     if not _is_all_attestation(stream_type, stream_key):
         period = _resolve_period(conn, stream_type, stream_key, period_id)
         return period, ([period["id"]] if period else []), {}
@@ -3224,6 +4182,11 @@ def _build_where(conn, period_ids, args):
     if store:
         where.append("store = ?")
         params.append(store)
+    # КЦ «Компанія» / «Блок»: the groups they cover, «|»-separated
+    stores = [s for s in (args.get("stores") or "").split("|") if s]
+    if args.get("stores") is not None and args.get("stores") != "":
+        where.append(f"store IN ({','.join('?' for _ in stores)})" if stores else "1 = 0")
+        params.extend(stores)
     # regional team: only its regions (compare=1 — the «за регіонами» charts,
     # which get the network split by region only, see summary)
     keys = user_regions()
@@ -3292,7 +4255,7 @@ def summary():
         if is_aep else
         "region, store, position, name, assigned, completed, progress, score"
     )
-    source_sql, source_params = ("details", []) if (is_project or is_aep) else _detail_source(request.args)
+    source_sql, source_params = ("details", []) if (is_project or is_aep) else _detail_source(request.args, ids)
     if source_sql != "details":
         columns += ", has_score"
     if stream_by_period:
@@ -3341,6 +4304,32 @@ def summary():
     return jsonify(response)
 
 
+@app.get("/api/engagement")
+def engagement_view():
+    """«Залученість до навчання» of the stores for a «Все навчання» period
+    (see engagement.py), with the page's filters; a topic is ignored."""
+    conn = db.get_db()
+    try:
+        year = year_scope.parse(request.args.get("periodId"))
+        files = None
+        if year:
+            found = year_scope.build(conn, "overall", "overall", year)
+            period, ids, _, files = found or (None, [], {}, None)
+        else:
+            period = _resolve_period(conn, "overall", "overall", request.args.get("periodId"))
+            ids = [period["id"]] if period else []
+        if not period:
+            return jsonify({"periodId": None})
+        args = {k: v for k, v in request.args.items() if k not in ("region", "store", "position", "compare", "topic")}
+        where_sql, params = _build_where(conn, ids, args)
+        return jsonify(engagement.compute(conn, period, where_sql, params,
+                                          request.args.get("region") or "", request.args.get("store") or "",
+                                          request.args.get("position") or "",
+                                          topics_id=ids[0], files=files))
+    finally:
+        conn.close()
+
+
 # ---------- employee detail table ----------
 
 DETAIL_SORT_COLUMNS = {
@@ -3365,24 +4354,69 @@ def topics_summary():
         return jsonify({"error": "streamType і streamKey обов'язкові"}), 400
     conn = db.get_db()
     period, ids, _ = _resolve_scope(conn, stream_type, stream_key, request.args.get("periodId"))
-    if not period or period["stream_type"] not in ("overall", "attestation"):
+    if not period or period["stream_type"] not in ("overall", "attestation") + tuple(KC_STREAM_KEYS):
         conn.close()
         return jsonify({"topics": []})
     where_sql, params = _build_where(conn, ids, request.args)
     rows = conn.execute(
         "SELECT topic, COUNT(*) AS assigned, SUM(done_at IS NOT NULL) AS completed, "
-        "AVG(mark) AS avg_mark, COUNT(mark) AS marked, MIN(dt_start) AS dt_start, MAX(dt_end) AS dt_end "
+        "AVG(mark) AS avg_mark, "
+        "COUNT(mark) AS marked, MIN(dt_start) AS dt_start, MAX(dt_end) AS dt_end "
         f"FROM detail_topics WHERE {where_sql} GROUP BY topic",
         params,
     ).fetchall()
+    # «індивідуальні» — assigned to under 5 people in the whole network (not
+    # just within the filters: one store has few people on any topic)
+    single = {r["topic"] for r in conn.execute(
+        f"SELECT topic FROM detail_topics WHERE period_id IN ({','.join('?' for _ in ids)}) "
+        "GROUP BY topic HAVING COUNT(*) < 5", list(ids))}
     conn.close()
     topics = [{
         "topic": r["topic"], "assigned": r["assigned"], "completed": r["completed"],
         "completionPct": round(r["completed"] * 100 / r["assigned"], 1) if r["assigned"] else 0,
         "avgScore": round(r["avg_mark"], 1) if r["avg_mark"] is not None else None,
         "marked": r["marked"], "start": r["dt_start"], "end": r["dt_end"],
+        "individual": r["topic"] in single,
     } for r in rows]
     topics.sort(key=lambda t: (-t["assigned"], t["topic"]))
+    return jsonify({"topics": topics})
+
+
+@app.get("/api/person-topics")
+def person_topics():
+    """One person's topics in the chosen period (retail «Все навчання» /
+    «Атестація», КЦ lessons): a click on their row. ?name=&store=&position= — as in
+    /api/details; attPosition — the attestation's position when «Усі посади»
+    is open. Not passed with the deadline over first, then still running,
+    then passed."""
+    stream_type = request.args.get("streamType")
+    stream_key = request.args.get("streamKey")
+    name = request.args.get("name")
+    if stream_type not in ("overall", "attestation", "kc_overall") or not stream_key or not name:
+        return jsonify({"error": "streamType, streamKey і name обов'язкові"}), 400
+    conn = db.get_db()
+    try:
+        period, ids, stream_by_period = _resolve_scope(conn, stream_type, stream_key, request.args.get("periodId"))
+        if not period:
+            return jsonify({"topics": []})
+        att = request.args.get("attPosition")
+        if att and stream_by_period:
+            ids = [i for i in ids if stream_by_period.get(i) == att]
+        where_sql, params = _build_where(conn, ids, request.args)
+        rows = conn.execute(
+            f"SELECT topic, dt_start, dt_end, mark, done_at FROM detail_topics WHERE {where_sql} AND name = ?",
+            params + [name]).fetchall()
+    finally:
+        conn.close()
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    topics = [{
+        "topic": r["topic"], "end": r["dt_end"], "doneAt": r["done_at"],
+        "score": round(r["mark"], 1) if r["mark"] is not None else None,
+        # a date without a mark — opened, the test not taken: not passed, as in the
+        # person's own «Пройдено» and in the engagement
+        "status": "done" if r["mark"] is not None else "missed" if (r["dt_end"] or "") < now else "open",
+    } for r in rows]
+    topics.sort(key=lambda x: (("missed", "open", "done").index(x["status"]), x["end"] or "", x["topic"]))
     return jsonify({"topics": topics})
 
 
@@ -3408,7 +4442,7 @@ def details():
         "region, store, position, name, assigned, completed, progress, score"
     )
 
-    source_sql, source_params = ("details", []) if is_project else _detail_source(request.args)
+    source_sql, source_params = ("details", []) if is_project else _detail_source(request.args, ids)
     if source_sql != "details":
         columns += ", has_score, done_at"
     if stream_by_period:
@@ -3438,9 +4472,11 @@ def details():
     rows = [db.row_to_dict(r) for r in rows]
     if stream_by_period:
         for r in rows:
-            r["scoreOnly"] = stream_by_period.get(r.pop("period_id")) in SCORE_ONLY_ATTESTATION
+            # the attestation's own position, as /api/summary groups by (Директор, Продавець...)
+            r["attPosition"] = stream_by_period.get(r.pop("period_id"))
+            r["scoreOnly"] = r["attPosition"] in SCORE_ONLY_ATTESTATION
     if source_sql != "details":
-        # a passed topic without a test has no mark — show it as blank, not 0%
+        # nothing to score (see _detail_source) — blank, not 0%
         for r in rows:
             if not r.pop("has_score"):
                 r["score"] = None
@@ -3454,6 +4490,11 @@ def details():
         } for r in rows]
 
     return jsonify({"rows": rows, "total": total, "shown": len(rows)})
+
+
+kc_lessons_zero_marks()
+kc_attestation_rules()
+trainees_back_dismissed()
 
 
 if __name__ == "__main__":

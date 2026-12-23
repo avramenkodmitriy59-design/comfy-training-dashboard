@@ -12,6 +12,8 @@ const ATTESTATION_ALL = '__all__';
 // the numbers are meaningful.
 const SPARSE_PROJECTS = ['LEADER HUB 2.0', 'SERVICE HUB'];
 
+Chart.defaults.color = '#5f6666';
+Chart.defaults.borderColor = 'rgba(218, 218, 218, .6)';
 const STATUS_COLORS = {
   good: '#2abd13',
   yellow: '#f0b400',
@@ -29,6 +31,7 @@ const DISTRIBUTION_LABELS = {
 /* ===================== state ===================== */
 
 const state = {
+  unit: 'retail', // 'retail' | 'kc' — Роздріб or Контакт-центр (owner only for now)
   tab: 'overall',
   attestationPosition: null,
   projects: [], // [projectName, ...]  (SEB-style: person rows, tests/homework %)
@@ -86,15 +89,23 @@ function escapeHtml(s) {
 
 function statusBucket(value) {
   if (value === null || value === undefined || Number.isNaN(value)) return null;
-  if (value >= 90) return 'good';
-  if (value >= 70) return 'yellow';
-  if (value >= 40) return 'orange';
+  if (value >= 80) return 'good';
+  if (value >= 60) return 'yellow';
   return 'red';
+}
+
+// the site's one number format: one decimal, a comma
+const num1 = (v) => (Math.round(v * 10) / 10).toFixed(1).replace('.', ',');
+// a KPI tile's colour by the site's one scale (80 / 60); reverse – for shares where less is better
+// («звільнені», «зона ризику», «ще не розпочали»); no data – grey
+function accentOf(value, reverse) {
+  if (value === null || value === undefined || Number.isNaN(value)) return 'muted';
+  return { good: 'green', yellow: 'yellow', red: 'red' }[statusBucket(reverse ? 100 - value : value)];
 }
 
 function fmtPct(value) {
   if (value === null || value === undefined || Number.isNaN(value)) return '—';
-  return `${Math.round(value * 10) / 10}%`;
+  return `${num1(value)}%`;
 }
 
 function fmtNum(value) {
@@ -668,29 +679,154 @@ function myRegionKeys() {
   return regs && regs.length ? new Set(regs.map(regionKey)) : null;
 }
 const isMyRegion = (name) => { const k = myRegionKeys(); return !k || k.has(regionKey(name)); };
-const HR_TABS = ['overall', 'attestation', 'trainees', 'reserve'];
+const HR_TABS = ['overall', 'attestation', 'trainees', 'project', 'reserve'];
+// Контакт-центр: its own Feed reports (kc_overall / kc_attestation). Labels
+// follow Feed's КЦ structure: «Регіон» there is the department, «Магазин» the group.
+const KC_TABS = ['home', 'trainees', 'overall', 'attestation', 'trn', 'kcproj', 'reserve', 'kpi'];
+// the four-level training system: COMFY START / DAILY / + / UP (+ «Огляд» in КЦ and KPI).
+// A level is a top tab; its parts are the sub-tabs in #position-switch.
+// state.tab stays the part (the internal tab every renderer checks).
+const LEVEL_OF = { home: 'home', trainees: 'start', overall: 'daily', attestation: 'daily', project: 'plus', trn: 'plus', kcproj: 'plus', reserve: 'up', kpi: 'kpi' };
+function levelParts(level) {
+  if (isEmptyUnit()) return EMPTY_PARTS[level] ? [{ tab: EMPTY_PARTS[level], label: '' }] : [];
+  const kc = isKc();
+  const P = {
+    home: [{ tab: 'home', label: 'Огляд' }],
+    start: [{ tab: 'trainees', label: kc ? 'Стартове навчання' : 'Стажери' }],
+    daily: kc
+      ? [{ tab: 'overall', kcDaily: 'all', label: '📖 Усе' }, { tab: 'overall', kcDaily: 'staff', label: '👥 Навчання співробітників' },
+        { tab: 'overall', kcDaily: 'leaders', label: '👔 Навчання керівників' }, { tab: 'attestation', label: '📝 Атестація' }]
+      : [{ tab: 'overall', label: '📖 Все навчання' }, { tab: 'attestation', label: '📝 Атестація' }],
+    plus: kc ? [{ tab: 'trn', label: '🎤 Тренінги' }, { tab: 'kcproj', label: '🧩 Проєкти' }] : [{ tab: 'project', label: 'Проєкти' }],
+    up: [{ tab: 'reserve', label: 'Кадровий резерв' }],
+    kpi: [{ tab: 'kpi', label: 'KPI' }],
+  };
+  return (P[level] || []).filter((x) => tabAllowed(x.tab));
+}
+const partIsActive = (x) => x.tab === state.tab && (!x.kcDaily || x.kcDaily === (state.kcDaily || 'all'));
+function markActiveLevel() {
+  const lv = LEVEL_OF[state.tab];
+  document.querySelectorAll('.tabs .tab-btn[data-level]').forEach((b) => b.classList.toggle('active', b.dataset.level === lv));
+}
+// open a part: from a level tab, a sub-tab or «Огляд»
+async function openPart(tab, kcDaily) {
+  state.tab = tab;
+  if (kcDaily) state.kcDaily = kcDaily;
+  markActiveLevel();
+  renderPositionSwitch();
+  resetFilters();
+  await refreshAll();
+}
+window.openPart = openPart;
+const isKc = () => state.unit === 'kc';
+// directions with no data connected yet (agreed 2026-12-22): every level shows
+// a placeholder (emptyUnitHtml), nothing is requested from the server
+const EMPTY_UNITS = { office: 'Офіс', dc: 'РЦ', delivery: 'Доставка' };
+const isEmptyUnit = () => !!EMPTY_UNITS[state.unit];
+const EMPTY_PARTS = { home: 'home', start: 'trainees', daily: 'overall', plus: 'project', up: 'reserve' };
+const UNIT_SUB = { retail: 'Роздріб', kc: 'Контакт-центр', ...EMPTY_UNITS };
+const LEVEL_NAME = { home: '📊 Огляд', start: '🌱 COMFY START', daily: '📚 FEED DAILY', plus: '🧩 FEED +', up: '🚀 FEED UP', kpi: '🎯 KPI' };
+const LEVEL_DESC = {
+  start: 'Програми адаптації та стажування, наставництво.',
+  daily: 'Регулярне навчання: знання продуктів і процесів для щоденної роботи.',
+  plus: 'Додаткові проєкти й тренінги для підвищення кваліфікації на поточній посаді.',
+  up: 'Програми розвитку кадрового резерву.',
+};
+function emptyUnitHtml() {
+  const lv = LEVEL_OF[state.tab];
+  return `<div class="empty-state"><h2>${LEVEL_NAME[lv]} · ${UNIT_SUB[state.unit]}</h2><p>${LEVEL_DESC[lv] || ''}</p><p class="muted">Дані ще не підключені.</p></div>`;
+}
+// the КЦ training team (roles kc / kc_lead): the КЦ part only
+const KC_ROLES = ['kc', 'kc_lead'];
+const isKcTeam = () => KC_ROLES.includes(state.role);
+// «HR КЦ»: the КЦ reports (no KPI) + potentials / comments in the КЦ reserve
+const KC_VIEW_ROLES = [...KC_ROLES, 'hr_kc'];
+const isKcOnly = () => KC_VIEW_ROLES.includes(state.role);
+const RL = (plural) => (isKc() ? (plural ? 'відділами' : 'Відділ') : (plural ? 'регіонами' : 'Регіон'));
+const SL = (plural) => (isKc() ? (plural ? 'групами' : 'Група') : (plural ? 'магазинами' : 'Магазин'));
+// КЦ: «Компанія» and «Блок» over the departments (the customer's scheme);
+// the УКС administration group sits in «Адміністрація КЦ» but belongs to «Сервіс»
+const KC_COMPANY_OF = (dept) => (dept === 'Аутсорсинг' ? 'Let’scall' : 'COMFY');
+const KC_BLOCK_OF = (dept, group) => (dept === 'Аутсорсинг' ? ''
+  : dept === 'Групи продажу' ? 'Продажі'
+  : dept === 'Адміністрація КЦ' && !/клієнтського сервісу/i.test(group || '') ? 'Весь КЦ' : 'Сервіс');
+const KC_BLOCKS = ['Продажі', 'Сервіс', 'Весь КЦ'];
+function kcUnitFits(dept, group) {
+  const f = state.filters;
+  return (!f.company || KC_COMPANY_OF(dept) === f.company) && (!f.block || KC_BLOCK_OF(dept, group) === f.block);
+}
+function kcStoresParam() {
+  const f = state.filters;
+  if (!isKc() || (!f.company && !f.block)) return '';
+  const by = (state._filterOptions || {}).storesByRegion || {};
+  const list = Object.entries(by).flatMap(([d, gs]) => gs.filter((g) => kcUnitFits(d, g)));
+  return list.length ? list.join('|') : '|';
+}
+const unitCol = (c) => (c.key === 'region' ? { ...c, label: RL() } : c.key === 'store' ? { ...c, label: SL() } : c);
+function loadUnit(data) {
+  let u = 'retail';
+  try { u = sessionStorage.getItem('dashUnit') || 'retail'; } catch { /* storage blocked */ }
+  state.unit = KC_VIEW_ROLES.includes(data.role) ? 'kc' : data.kcAccess && UNIT_SUB[u] ? u : 'retail';
+}
+function renderUnitSwitch(owner) {
+  const box = document.getElementById('unit-switch');
+  box.hidden = !owner;
+  box.querySelectorAll('.unit-btn').forEach((b) => b.classList.toggle('active', b.dataset.unit === state.unit));
+  document.getElementById('brand-subtitle').textContent = `${UNIT_SUB[state.unit]} · навчання та розвиток персоналу`;
+}
+function bindUnitSwitch() {
+  document.querySelectorAll('#unit-switch .unit-btn').forEach((b) => b.addEventListener('click', async () => {
+    if (b.dataset.unit === state.unit) return;
+    const level = LEVEL_OF[state.tab];
+    state.unit = b.dataset.unit;
+    // stay where you were: the same part, else the first one of the same level
+    // (FEED + has different parts), else «Огляд» (no KPI in the empty directions)
+    const parts = levelParts(level);
+    if (!parts.some((x) => x.tab === state.tab)) state.tab = parts.length ? parts[0].tab : 'home';
+    try { sessionStorage.setItem('dashUnit', state.unit); } catch { /* storage blocked */ }
+    applyRole(state.sessionData);
+    renderPositionSwitch();
+    resetFilters();
+    await refreshAll();
+  }));
+}
 const ADMIN_ONLY_BUTTONS = ['btn-category-analysis', 'btn-classify', 'btn-feed-sync', 'btn-upload'];
+// KPI, Стажери — only in the owner's account for now (the server checks it too)
+function tabAllowed(t) {
+  const data = state.sessionData || {};
+  if (isEmptyUnit()) return Object.values(EMPTY_PARTS).includes(t);
+  if (isKc()) return KC_TABS.includes(t) && !(state.role === 'hr_kc' && t === 'kpi');
+  if (['trn', 'kcproj'].includes(t)) return false;
+  if (t === 'home') return true;
+  if (t === 'kpi' || t === 'trainees') return !!data.accessOwner;
+  return state.role !== 'hr' || HR_TABS.includes(t);
+}
 function applyRole(data) {
+  state.sessionData = data;
   state.role = data.role || 'admin';
   state.user = data.user || null;
   const hr = state.role === 'hr';
-  // KPI — only in the owner's account for now (the server checks it too)
-  const tabAllowed = (t) => (t === 'kpi' ? !!data.accessOwner : !hr || HR_TABS.includes(t));
-  document.querySelectorAll('.tabs .tab-btn[data-tab]').forEach((b) => { b.hidden = !tabAllowed(b.dataset.tab); });
-  ADMIN_ONLY_BUTTONS.forEach((id) => { const b = document.getElementById(id); if (b) b.hidden = hr; });
+  const kcTeam = isKcTeam();
+  const hrKc = state.role === 'hr_kc';
+  if (isKcOnly()) state.unit = 'kc';
+  else if (!data.kcAccess) state.unit = 'retail';
+  renderUnitSwitch(!!data.kcAccess && !isKcOnly());
+  document.querySelectorAll('.tabs .tab-btn[data-level]').forEach((b) => { b.hidden = !levelParts(b.dataset.level).length; });
+  // the КЦ team keeps «Оновити з Feed» (КЦ reports only)
+  ADMIN_ONLY_BUTTONS.forEach((id) => { const b = document.getElementById(id); if (b) b.hidden = hr || hrKc || (kcTeam && id !== 'btn-feed-sync'); });
   document.getElementById('btn-access').hidden = !data.accessOwner; // only the owner sets up access
   const u = state.user;
   const regs = hr && u && u.regions && u.regions.length ? ` · ${u.regions.join(', ')}` : '';
-  document.getElementById('user-label').textContent = u ? `${u.short || u.fio || u.login}${hr ? ' · Регіональна команда' : ''}${regs}` : 'адмін';
-  if (!tabAllowed(state.tab)) {
-    state.tab = 'overall';
-    document.querySelectorAll('.tabs .tab-btn[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'overall'));
-  }
+  document.getElementById('user-label').textContent = u ? `${u.short || u.fio || u.login}${hr ? ' · Регіональна команда' : state.role === 'kc_lead' ? ' · Керівник навчання КЦ' : kcTeam ? ' · Навчання КЦ' : hrKc ? ' · HR КЦ' : ''}${regs}` : 'адмін';
+  if (!tabAllowed(state.tab)) state.tab = 'home';
+  markActiveLevel();
 }
 
 async function checkSession() {
   const data = await api('/api/session');
   if (data.authenticated) {
+    loadUnit(data);
+    state.tab = 'home';
     applyRole(data);
     showApp();
     await bootstrap();
@@ -776,11 +912,13 @@ async function reloadAfterFeed() {
   await loadStreams();
   renderPositionSwitch();
   state.selectedPeriodId = null;
-  if (state.trainees) state.trainees.data = null;
+  if (state.trainees) state.trainees.data = state.trainees.now = null;
   await refreshAll();
 }
 
-const feedReportName = (s) => (s.streamType === 'overall' ? 'Все навчання' : s.streamType === 'trainees' ? 'Стажери'
+const feedReportName = (s) => (s.streamType === 'kc_overall' ? 'КЦ: Щоденне навчання' : s.streamType === 'kc_attestation' ? 'КЦ: Атестація'
+  : s.streamType === 'kc_marks' ? 'КЦ: Усі призначення' : s.streamType === 'kc_trainees' ? 'КЦ: Стартове навчання'
+  : s.streamType === 'overall' ? 'Все навчання' : s.streamType === 'trainees' ? 'Стажери' : s.streamType === 'trainees_now' ? 'Стажуються зараз'
   : `Атестація: ${s.streamKey || FEED_ATT_TYPE_LABELS[s.attType] || s.attType}`);
 
 function feedJobToast(job) {
@@ -855,12 +993,15 @@ async function loadStreams() {
   }
   state.aepAvailable = !!data.aepAvailable;
   state.aepLastUpdated = data.aepLastUpdated || null;
+  state.uploads = data.uploads || {};
   if (state.selectedProjectKind === 'aep' && !state.aepAvailable) {
     state.selectedProjectKind = 'project';
   }
   if (state.selectedProjectKind === 'project' && !state.selectedProject && state.aepAvailable) {
     state.selectedProjectKind = 'aep';
   }
+  // the regional team: FEED + without AEP
+  if (state.selectedProjectKind === 'project' && !state.selectedProject) state.selectedProjectKind = 'skills';
 }
 
 async function loadPositionsConfig() {
@@ -869,6 +1010,7 @@ async function loadPositionsConfig() {
 }
 
 function currentStream() {
+  if (isKc()) return state.tab === 'attestation' ? { streamType: 'kc_attestation', streamKey: 'kc' } : { streamType: 'kc_overall', streamKey: 'overall' };
   if (state.tab === 'overall') return { streamType: 'overall', streamKey: 'overall' };
   if (state.tab === 'project') {
     if (state.selectedProjectKind === 'aep') return { streamType: 'aep', streamKey: 'aep' };
@@ -889,8 +1031,25 @@ function isAepStream() {
 // gives a final score — assigned/completed/progress are all faked as 1/1/100%
 // to fit the shared schema, so progress-based UI would just show a flat,
 // meaningless 100% for every single person. Score is the only real number.
+// КЦ attestation comes from the same «Звіт з АТТ» — score only too.
+// КЦ attestation by the training team's rules: the mark doubles as progress
+// (no answers = 0%), so progressSum / count is the knowledge level and the
+// progress buckets are the zones (see fetch_cc_attestation)
+const isKcAtt = () => isKc() && state.tab === 'attestation';
+// position levels as in the training team's directory (same as feed_sync.cc_level)
+const KC_MANAGER_RE = /керівник|начальник|суперви[зс]|супервіз|про[еє]кт-менеджер|team-lead|провідний фахівець відділу телемаркетингу/i;
+const KC_SENIOR_RE = /координац|старший продавець|провідний фахівець/i;
+const kcLevel = (pos) => (KC_MANAGER_RE.test(pos || '') ? 'Керівник' : KC_SENIOR_RE.test(pos || '') ? 'Старший' : 'Лінійний');
+// КЦ «за посадами» (rules of 2026-12-17): attestation — everyone attested (the
+// others are not in its data); daily training — everyone but managers and
+// coordinators (senior sellers and the leading cashless specialists are shown)
+const isKcChartPosition = (pos) => isKcAtt() || (kcLevel(pos) !== 'Керівник' && !/координац/i.test(pos || ''));
+// КЦ «Щоденне навчання»: subtabs; lessons' mark per assignment (0% for an unpassed one)
+const isKcDaily = () => isKc() && state.tab === 'overall';
+const isKcDailyAll = () => isKcDaily() && (state.kcDaily || 'all') === 'all';
+const scoreFields = () => (isKcAtt() ? ['progressSum', 'count'] : ['scoreSum', 'scoreCount']);
 function isProdavetsAttestation() {
-  return state.tab === 'attestation' && state.attestationPosition === 'Продавець';
+  return state.tab === 'attestation' && (isKc() || state.attestationPosition === 'Продавець');
 }
 
 function streamHasData(streamType, streamKey) {
@@ -900,39 +1059,38 @@ function streamHasData(streamType, streamKey) {
 /* ===================== tabs / position switch ===================== */
 
 function bindTabs() {
-  document.querySelectorAll('.tab-btn').forEach((btn) => {
+  document.querySelectorAll('.tabs .tab-btn[data-level]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      state.tab = btn.dataset.tab;
-      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      renderPositionSwitch();
-      resetFilters();
-      await refreshAll();
+      const first = levelParts(btn.dataset.level)[0];
+      if (first) await openPart(first.tab, first.kcDaily);
     });
   });
 }
 
 function renderPositionSwitch() {
   const el = document.getElementById('position-switch');
-  if (state.tab === 'attestation') {
-    // position is picked in the filters bar (see #f-att-position)
-    el.hidden = true;
-    el.innerHTML = '';
+  // the level's parts (FEED DAILY: навчання / атестація; FEED + in КЦ: тренінги / проєкти)
+  const parts = levelParts(LEVEL_OF[state.tab]);
+  if (parts.length > 1) {
+    el.hidden = false;
+    el.innerHTML = parts.map((x, i) => `<button class="position-chip ${partIsActive(x) ? 'active' : ''}" data-part="${i}">${escapeHtml(x.label)}</button>`).join('');
+    el.querySelectorAll('[data-part]').forEach((b) => b.addEventListener('click', async () => {
+      const x = parts[Number(b.dataset.part)];
+      if (!partIsActive(x)) await openPart(x.tab, x.kcDaily);
+    }));
     return;
   }
 
-  if (state.tab === 'project') {
+  if (state.tab === 'project' && !isEmptyUnit()) {
     el.hidden = false;
-    if (!state.projects.length && !state.aepAvailable) {
-      el.innerHTML = '<p class="muted">Ще немає жодного проєкту — завантажте дані.</p>';
-      return;
-    }
     const projectChips = state.projects.map((name) =>
       `<button class="position-chip ${state.selectedProjectKind === 'project' && name === state.selectedProject ? 'active' : ''}" data-project="${escapeHtml(name)}">${escapeHtml(name)}</button>`
     ).join('');
     const aepChip = state.aepAvailable
-      ? `<button class="position-chip ${state.selectedProjectKind === 'aep' ? 'active' : ''}" data-aep="1">AEP</button>`
+      ? `<button class="position-chip ${state.selectedProjectKind === 'aep' ? 'active' : ''}" data-aep="1">🍎 AEP</button>`
       : '';
-    el.innerHTML = projectChips + aepChip;
+    el.innerHTML = aepChip + `<button class="position-chip ${state.selectedProjectKind === 'skills' ? 'active' : ''}" data-skills="1">🛠 Skills HUB</button>` + projectChips;
+    el.querySelector('[data-skills]').addEventListener('click', async () => { state.selectedProjectKind = 'skills'; renderPositionSwitch(); resetFilters(); await refreshAll(); });
     el.querySelectorAll('[data-project]').forEach((chip) => {
       chip.addEventListener('click', async () => {
         state.selectedProjectKind = 'project';
@@ -958,11 +1116,13 @@ function renderPositionSwitch() {
 }
 
 function resetFilters() {
-  state.filters = { region: '', store: '', position: '', topic: '', segment: 'all', firstLine: 'all', search: '' };
+  state.filters = { company: '', block: '', region: '', store: '', position: '', topic: '', segment: 'all', firstLine: 'all', search: '' };
   state.sort = { col: isProjectStream() ? 'testsPercent' : 'progress', dir: 'asc' };
   state.selectedPeriodId = null;
   state.aepTierFilter = '';
 }
+
+const isQuarterOf = (p, year) => new RegExp(`^[1-4] квартал ${year}$`).test(p.label || '');
 
 // null selectedPeriodId means "most recently uploaded" — periods come back
 // ascending by upload time, so that's simply the last entry.
@@ -971,6 +1131,14 @@ function resolveSelectedPeriod() {
   if (state.selectedPeriodId != null) {
     const found = state.periods.find((p) => p.id === state.selectedPeriodId);
     if (found) return found;
+    // «Увесь рік» (retail): not a stored period, the server puts its quarters together (year_scope.py)
+    const y = /^y(20\d{2})$/.exec(state.selectedPeriodId);
+    if (y && isRetailDaily() && state.periods.some((p) => isQuarterOf(p, y[1]))) return { id: y[0], label: `${y[1]} рік`, wholeYear: true };
+  }
+  if (isKcAtt()) {
+    const qs = state.periods.filter((p) => p.kind === 'quarter');
+    const done = qs.filter((p) => !p.current);
+    if (done.length || qs.length) return (done.length ? done : qs).slice(-1)[0];
   }
   return state.periods[state.periods.length - 1];
 }
@@ -978,13 +1146,26 @@ function resolveSelectedPeriod() {
 /* ===================== data refresh ===================== */
 
 async function refreshAll() {
-  if (state.tab === 'trainees') { await renderTraineesView(); return; }
-  if (state.tab === 'kpi') { await renderKpiView(); return; }
-  if (state.tab === 'reserve') { await renderReserveView(); return; }
+  if (isEmptyUnit() && state.tab !== 'home') { document.getElementById('content-area').innerHTML = emptyUnitHtml(); return; }
+  if (state.tab === 'home') { await renderHomeView(); return; }
+  if (state.tab === 'trainees') { await (isKc() ? renderKcStartView() : renderTraineesView()); return; }
+  if (state.tab === 'kpi') { await (isKc() ? renderKcKpiView() : renderKpiView()); return; }
+  if (state.tab === 'reserve') { await (isKc() ? renderKcReserveView() : renderReserveView()); return; }
+  if (state.tab === 'project' && state.selectedProjectKind === 'skills') { await renderSkillsView(); return; }
   const { streamType, streamKey } = currentStream();
   const contentArea = document.getElementById('content-area');
+  if (state.tab === 'trn') { await renderKcTrainingsView(); return; }
+  if (state.tab === 'kcproj') {
+    contentArea.innerHTML = '<div class="empty-state"><h2>Проєкти КЦ</h2><p>Розділ з\'явиться, коли відділ навчання КЦ визначить, які проєкти тут показувати.</p></div>';
+    return;
+  }
+  if (isKcDaily() && state.kcDaily === 'leaders') {
+    await renderKcManagersView();
+    return;
+  }
 
   await fetchPeriods();
+  if (isKcDailyAll()) state.kcMarksPeriods = (await api(`/api/periods?${qs({ streamType: 'kc_marks', streamKey: 'all' })}`)).periods || [];
 
   if (!state.periods.length) {
     contentArea.innerHTML = emptyStateHtml();
@@ -992,7 +1173,7 @@ async function refreshAll() {
     return;
   }
 
-  contentArea.innerHTML = isAepStream() ? aepShellHtml() : dashboardShellHtml();
+  contentArea.innerHTML = isAepStream() ? aepShellHtml() : isKcDailyAll() ? kcDailyAllShellHtml() : dashboardShellHtml();
   renderTrendChart();
   await refreshFilterOptions();
   renderFiltersBar();
@@ -1018,12 +1199,81 @@ function reconcileFiltersWithOptions() {
   if (f.store && !validStores.includes(f.store)) f.store = '';
 }
 
+// «Залученість до навчання» (роздріб, «Все навчання»; the rules — engagement.py)
+const hasEngagement = () => !isKc() && state.tab === 'overall';
+const isRetailAtt = () => !isKc() && state.tab === 'attestation';
+// the two retail pages with the same behaviour of the charts: positions and
+// regions compared with the picked one in focus, trend under the filters,
+// distribution as a strip, stores of the region with people counts
+const isRetailDaily = () => hasEngagement() || isRetailAtt();
+// IT specialists: up to 2026 they were taught through АТТ, not lessons, so
+// «nothing assigned» says nothing about them (same as engagement.py)
+const IT_POSITIONS = ['Фахівець по роботі з комп`ютерними системами', 'ІТ фахівець'];
+const itByAtt = (label) => { const m = /\b(20\d{2})\b/.exec(label || ''); return !!m && Number(m[1]) < 2027; };
+function noAssignmentCount(summary, label) {
+  const it = itByAtt(label) ? IT_POSITIONS.reduce((n, p) => n + ((summary.byPosition[p] || {}).noAssignment || 0), 0) : 0;
+  return summary.totals.noAssignment - it;
+}
+const engAvg = (b) => (b && b.n ? b.sum / b.n : null);
+
+// how a figure is counted — on hover (or focus / tap) of its title; right — the
+// hint opens to the left (for the last tiles of a row)
+const hintTitle = (title, lines, right) => `<span class="htip${right ? ' htip-r' : ''}" tabindex="0"><span class="has-tip">${title}</span><span class="tip" role="tooltip">${lines.filter(Boolean).map((l) => `<span>${l}</span>`).join('')}</span></span>`;
+
+// retail «Середня оцінка» (the rule — _detail_source in app.py)
+const SCORE_HINT = ['<b>Як рахується:</b>', 'Оцінка людини – середній результат тестів, далі середнє по людях.', 'Лише за пройденими темами: непройдені оцінку не знижують, їх видно в прогресі.'];
+const scoreTitle = (title) => ((isRetailDaily() || isKcDaily()) && !isProdavetsAttestation() ? hintTitle(title, SCORE_HINT) : title);
+
+async function refreshEngagement(periodId, fp) {
+  if (!hasEngagement() || !document.getElementById('engagement-card')) return;
+  const req = state.engReq = {};
+  destroyChart('engPosition'); destroyChart('engRegion'); destroyChart('store');
+  state.engData = null;
+  let d = null;
+  try { d = await api(`/api/engagement?${qs({ periodId, ...fp, topic: '' })}`); } catch (e) { /* shown below */ }
+  const card = document.getElementById('engagement-card');
+  if (state.engReq !== req || !card) return; // other filters / another tab meanwhile
+  document.getElementById('eng-charts').hidden = !(d && d.groups && d.groups.all.n);
+  state.engData = d || {};
+  renderStorePositions();
+  renderDistributionChart(); // the same people and the same rule as the block
+  renderStoreEngagement();
+  if (!d || !d.groups) { card.innerHTML = '<h3>🎓 Залученість до навчання</h3><p class="muted">Не вдалося завантажити дані цього блоку.</p>'; return; }
+  const a = d.groups.all;
+  if (!a.people && d.itSkipped) {
+    card.innerHTML = '<h3>🎓 Залученість до навчання</h3><p class="muted">ІТ-фахівці у 2026 навчаються через АТТ, тому залученість за заняттями для них не рахується. З 2027 року вона з\'явиться.</p>';
+    return;
+  }
+  const share = (x, y) => (y ? (x * 100) / y : null);
+  const tip = hintTitle;
+  const tile = (v, label, sub, lines) => `<div class="kpi-tile accent-${accentOf(v)}"><div class="kpi-value">${fmtPct(v)}</div><div class="kpi-label">${tip(label, lines)}</div><div class="kpi-sub">${sub}</div></div>`;
+  const f = state.filters;
+  const who = tip('Залученість до навчання', ['<b>Як рахується:</b>', 'Прогрес людини = пройдені заняття ÷ призначені, термін яких минув. Залученість = середнє по людях.', '<b>Кого не враховано:</b>',
+    `Відпрацювали до кінця ${(resolveSelectedPeriod() || {}).wholeYear ? 'року' : 'кварталу'} менше 30 днів або прийшли пізніше: ${fmtNum(d.newcomers)}.`,
+    d.itSkipped ? `ІТ-фахівці: ${fmtNum(d.itSkipped)}. У 2026 вони навчаються через АТТ.` : '',
+    f.topic ? 'Фільтр теми на цей блок не діє.' : '']);
+  card.innerHTML = `<h3>🎓 ${who}</h3>
+    <div class="kpi-grid eng-tiles">
+      ${tile(engAvg(a), 'Залученість', `середній прогрес навчання · ${fmtNum(a.n)} осіб`, ['Яку частку свого навчання пройшла людина, в середньому по людях.', 'Непройдене заняття рахується, коли минув його термін.', 'Рахуються лише заняття. АТТ продавців – окремо, у розділі «Атестація».'])}
+      ${tile(share(a.covered, a.people), 'Охоплення', `навчання призначено ${fmtNum(a.covered)} з ${fmtNum(a.people)}`, ['Частка людей, яким призначено хоча б одне заняття.', 'Люди без призначень враховуються лише тут, у залученість вони не входять.'])}
+      ${tile(share(a.n80, a.n), 'Пройшли 80%+ свого навчання', `${fmtNum(a.n80)} з ${fmtNum(a.n)} осіб`, ['Частка людей, які пройшли щонайменше 80% своїх занять.', 'Рахується від тих самих людей, що й залученість.'])}
+    </div>`;
+  const byStore = (state._filterOptions && state._filterOptions.storesByRegion) || {};
+  const hl = f.region || (f.store && Object.keys(byStore).find((r) => (byStore[r] || []).includes(f.store))) || '';
+  renderBucketBarChart('engPosition', 'chart-eng-position', d.byPosition, 'sum', 'n', f.position ? [f.position] : []); // every position, the picked one highlighted
+  renderBucketBarChart('engRegion', 'chart-eng-region', d.byRegion, 'sum', 'n', hl ? [hl] : []);
+}
+
 async function refreshSummary() {
   const { streamType, streamKey } = currentStream();
   const periodId = resolveSelectedPeriod()?.id || '';
   const fp = filterParams();
+  const sp = startStorePositions(periodId, fp);
+  refreshEngagement(periodId, fp); // on its own: the page doesn't wait for it
+  if (isRetailDaily()) fillTrend(fp);
   const data = await api(`/api/summary?${qs({ streamType, streamKey, periodId, ...fp })}`);
   state.summary = data;
+  if (sp) { sp.sum = data; renderStorePositions(); }
   // a region (or store) is picked: the «за регіонами» charts still show every
   // region for comparison (same other filters), the picked one highlighted
   state.regionCompare = null;
@@ -1043,6 +1293,22 @@ async function refreshSummary() {
   } else {
     state.storeCompare = null;
   }
+  // a position is picked: the «за посадами» charts keep the others for comparison.
+  // Attestation: a position is a report of its own, so the others come from «Усі посади»
+  state.positionCompare = null;
+  const attPos = isRetailAtt() && state.attestationPosition !== ATTESTATION_ALL ? state.attestationPosition : '';
+  if (isRetailDaily() && (fp.position || attPos)) {
+    const all = await api(`/api/summary?${qs({ streamType, streamKey: attPos ? ATTESTATION_ALL : streamKey, periodId, ...fp, position: '' })}`);
+    state.positionCompare = { byPosition: all.byPosition || {}, highlight: [fp.position || attPos] };
+  }
+  if (isKcDailyAll()) { await renderKcDailyAll(fp); return; }
+  // КЦ lessons: the previous quarter with the same filters, for the comparison
+  state.kcPrev = null;
+  if (isKcDaily()) {
+    const i = state.periods.findIndex((p) => p.id === periodId);
+    const prev = i > 0 ? state.periods[i - 1] : null;
+    if (prev) state.kcPrev = { label: prev.label, ...(await api(`/api/summary?${qs({ streamType, streamKey, periodId: prev.id, ...fp })}`)) };
+  }
   if (isAepStream()) {
     state.aepGoal = data.aepGoal || 100;
     renderKPIs();
@@ -1061,7 +1327,9 @@ async function refreshSummary() {
   }
   renderDistributionChart();
   renderStoreCharts();
+  getPageState('stores').page = 0; // other filters — from the first page
   renderStoresTable();
+  renderKcLessonsDepts();
   await refreshTopicsTable();
 }
 
@@ -1069,6 +1337,8 @@ async function fetchPeriods() {
   const { streamType, streamKey } = currentStream();
   const data = await api(`/api/periods?${qs({ streamType, streamKey })}`);
   state.periods = data.periods;
+  state.engTrend = null; // the periods may have been updated from Feed
+  state.pt = null;
 }
 
 async function refreshDetails() {
@@ -1089,12 +1359,13 @@ async function refreshCurrentPeriodView() {
   reconcileFiltersWithOptions();
   renderFiltersBar();
   await (isAepStream() ? refreshSummary() : Promise.all([refreshSummary(), refreshDetails()]));
+  if (isKcAtt()) renderTrendChart(); // the trend follows the picked kind (рік / квартал / місяць)
 }
 
 function filterParams() {
   const f = state.filters;
   return {
-    region: f.region, store: f.store, position: f.position, topic: f.topic,
+    region: f.region, store: f.store, position: f.position, topic: f.topic, stores: kcStoresParam(),
     segment: f.segment !== 'all' ? f.segment : '',
     firstLine: f.firstLine !== 'all' ? f.firstLine : '',
   };
@@ -1105,6 +1376,12 @@ function filterParams() {
 function emptyStateHtml() {
   let label = 'загальні дані';
   if (state.tab === 'attestation') label = `дані з атестації (${state.attestationPosition === ATTESTATION_ALL ? 'усі посади' : state.attestationPosition})`;
+  if (isKc()) {
+    return `<div class="empty-state">
+    <h2>Ще немає даних КЦ</h2>
+    <p>${state.tab === 'attestation' ? 'Атестація' : 'Все навчання'} контакт-центру підтягується з Feed: «Оновити з Feed» → «КЦ», або автоматично після входу.</p>
+  </div>`;
+  }
   if (state.tab === 'project') {
     label = isAepStream() ? 'AEP' : (state.selectedProject ? `проєкт «${state.selectedProject}»` : 'проєкти');
   }
@@ -1125,11 +1402,11 @@ function aepShellHtml() {
     <div class="kpi-grid" id="kpi-grid"></div>
     <div class="kpi-grid" id="aep-tier-kpi-grid" hidden></div>
     <div class="card">
-      <h3>Теми цього кварталу</h3>
+      <h3>🗂 Теми цього кварталу</h3>
       <div class="table-scroll"><table class="data-table" id="aep-topics-table"></table></div>
     </div>
     <div class="card" id="aep-attendance-session-card" hidden>
-      <h3>Відвідуваність по тренінгу</h3>
+      <h3>🙋 Відвідуваність по тренінгу</h3>
       <div class="field-group" style="max-width:480px;">
         <label>Тренінг</label>
         <select id="aep-session-select"></select>
@@ -1138,19 +1415,19 @@ function aepShellHtml() {
       <div id="aep-session-attendees-pagination"></div>
     </div>
     <div class="card" id="aep-no-shows-card" hidden>
-      <h3>Систематично не відвідують <span id="aep-no-shows-subtitle" class="muted"></span></h3>
+      <h3>🚫 Систематично не відвідують <span id="aep-no-shows-subtitle" class="muted"></span></h3>
       <p class="field-hint">Чемпіони й резервісти, скільки з усіх тренінгів цього кварталу вони реально відвідали (включно з тими, на які навіть не записались).</p>
       <div class="position-switch" id="aep-no-shows-tier-switch"></div>
       <div class="table-scroll"><table class="data-table" id="aep-no-shows-table"></table></div>
       <div id="aep-no-shows-pagination"></div>
     </div>
     <div class="card" id="aep-name-suggestions-card" hidden>
-      <h3>Можливі збіги імен</h3>
+      <h3>🔎 Можливі збіги імен</h3>
       <p class="field-hint">Ці записи з журналу відвідуваності не знайшлись у ростері автоматично (одрук чи скорочений підпис) — перевірте та об'єднайте, якщо це та сама людина.</p>
       <div id="aep-name-suggestions-list"></div>
     </div>
     <div class="card">
-      <h3>Динаміка по кварталах</h3>
+      <h3>📈 Динаміка по кварталах</h3>
       <div class="chart-wrap"><canvas id="chart-trend" height="220"></canvas></div>
     </div>
   `;
@@ -1161,66 +1438,88 @@ function dashboardShellHtml() {
   const isSparseProject = p && SPARSE_PROJECTS.includes(state.selectedProject);
   const hidePositionCharts = isSparseProject;
   const hideProgress = !p && isProdavetsAttestation();
-  const t1 = p ? 'Середній результат тестів за посадами' : 'Прогрес за посадами';
-  const t2 = p ? 'Середній результат тестів за регіонами' : 'Прогрес за регіонами';
-  const t3 = p ? 'Середній результат ДЗ за посадами' : 'Середня оцінка за посадами';
-  const t4 = p ? 'Середній результат ДЗ за регіонами' : 'Середня оцінка за регіонами';
-  const t5 = p ? 'Розподіл за результатом тестів' : 'Розподіл за прогресом';
-  const t6 = p ? 'Магазини (від найгіршого результату: тести + ДЗ, 50/50)' : 'Магазини (від найгіршого прогресу)';
+  const kcD = isKcDaily();
+  const eR = isKc() ? '🏢' : '🗺', eS = isKc() ? '👥' : '🏪';
+  const t1 = p ? 'Середній результат тестів за посадами' : kcD ? '% пройдених занять за посадами (без керівників і координаторів)' : 'Прогрес за посадами';
+  const t2 = p ? 'Середній результат тестів за регіонами' : kcD ? `% пройдених занять за ${RL(true)}` : `Прогрес за ${RL(true)}`;
+  const kcAtt = isKcAtt();
+  const t3 = p ? 'Середній результат ДЗ за посадами' : kcAtt ? 'Рівень знань за посадами' : kcD ? 'Середня оцінка за посадами (без керівників і координаторів)' : 'Середня оцінка за посадами';
+  const t4 = p ? 'Середній результат ДЗ за регіонами' : kcAtt ? `Рівень знань за ${RL(true)}` : `Середня оцінка за ${RL(true)}`;
+  const t5 = p ? 'Розподіл за результатом тестів' : kcD || hasEngagement() ? 'Розподіл за часткою пройдених занять' : 'Розподіл за прогресом';
+  const t6 = p ? 'Магазини (від найгіршого результату: тести + ДЗ, 50/50)' : `${isKc() ? 'Групи' : 'Магазини'} (від найгіршого прогресу)`;
   const regionOnlyCard = (title, canvasId, wrapId) => `<div class="card"><h3>${title}</h3><div class="chart-wrap"${wrapId ? ` id="${wrapId}"` : ''}><canvas id="${canvasId}" height="220"></canvas></div></div>`;
+  // retail «Все навчання» / «Атестація»: right under the region charts, elsewhere — last
+  const storeChartsHtml = `<div class="grid-2" id="store-charts" hidden>
+      <div class="card" id="store-progress-card"><h3 id="store-progress-title"></h3><div class="chart-wrap" id="store-progress-wrap"><canvas id="chart-store"></canvas></div></div>
+      <div class="card" id="store-score-card"><h3 id="store-score-title"></h3><div class="chart-wrap" id="store-score-wrap"><canvas id="chart-store-score"></canvas></div></div>
+    </div>`;
   return `
     <div class="last-updated-note" id="last-updated-note"></div>
     <div class="filters" id="filters-bar"></div>
-    <div class="kpi-grid" id="kpi-grid"></div>
+    ${hasEngagement() ? `<div class="card" id="engagement-card"><h3>🎓 Залученість до навчання</h3><p class="muted">Завантаження…</p></div>` : '<div class="kpi-grid" id="kpi-grid"></div>'}
+    ${isRetailDaily() || isKc() ? '<div class="card" id="store-positions-card" hidden></div>' : ''}
+    ${isKcDaily() ? `<div class="card"><h3>${isKc() ? '🏢' : '🗺'} Пройдені заняття за ${RL(true)}</h3><div class="table-scroll"><table class="data-table" id="kc-lessons-depts"></table></div>
+      <div class="table-note">Порівняння – з попереднім кварталом за тими самими фільтрами. Оцінка – середнє по людях, лише за пройденими заняттями.</div></div>` : ''}
     ${p && !hidePositionCharts ? `
     <div class="grid-2">
-      <div class="card"><h3>% залученості за посадами</h3><div class="chart-wrap"><canvas id="chart-position-engagement" height="220"></canvas></div></div>
-      <div class="card"><h3>% залученості за регіонами</h3><div class="chart-wrap"><canvas id="chart-region-engagement" height="220"></canvas></div></div>
+      <div class="card"><h3>👔 % залученості за посадами</h3><div class="chart-wrap"><canvas id="chart-position-engagement" height="220"></canvas></div></div>
+      <div class="card"><h3>🗺 % залученості за регіонами</h3><div class="chart-wrap"><canvas id="chart-region-engagement" height="220"></canvas></div></div>
     </div>` : ''}
     ${hidePositionCharts ? `
     <div class="grid-2">
-      ${regionOnlyCard('% залученості за регіонами', 'chart-region-engagement')}
-      ${regionOnlyCard(t2, 'chart-region')}
+      ${regionOnlyCard('🗺 % залученості за регіонами', 'chart-region-engagement')}
+      ${regionOnlyCard(`${eR} ${t2}`, 'chart-region')}
     </div>
     <div class="grid-2">
-      ${regionOnlyCard(t4, 'chart-region-score')}
-      ${regionOnlyCard(t5, 'chart-distribution', 'chart-distribution-wrap')}
+      ${regionOnlyCard(`${eR} ${t4}`, 'chart-region-score')}
+      ${regionOnlyCard(`📊 ${t5}`, 'chart-distribution', 'chart-distribution-wrap')}
     </div>` : hideProgress ? `
     <div class="grid-2">
-      <div class="card"><h3>${t3}</h3><div class="chart-wrap"><canvas id="chart-position-score" height="220"></canvas></div></div>
-      <div class="card"><h3>${t4}</h3><div class="chart-wrap"><canvas id="chart-region-score" height="220"></canvas></div></div>
+      <div class="card by-position"><h3>👔 ${scoreTitle(t3)}</h3><div class="chart-wrap"><canvas id="chart-position-score" height="220"></canvas></div></div>
+      <div class="card"><h3>${eR} ${scoreTitle(t4)}</h3><div class="chart-wrap"><canvas id="chart-region-score" height="220"></canvas></div></div>
     </div>
-    <div class="card"><h3>Динаміка по періодах</h3><div class="chart-wrap"><canvas id="chart-trend" height="220"></canvas></div></div>` : `
-    <div class="grid-2">
-      <div class="card"><h3>${t1}</h3><div class="chart-wrap"><canvas id="chart-position" height="220"></canvas></div></div>
-      <div class="card"><h3>${t2}</h3><div class="chart-wrap"><canvas id="chart-region" height="220"></canvas></div></div>
-    </div>
-    <div class="grid-2">
-      <div class="card"><h3>${t3}</h3><div class="chart-wrap"><canvas id="chart-position-score" height="220"></canvas></div></div>
-      <div class="card"><h3>${t4}</h3><div class="chart-wrap"><canvas id="chart-region-score" height="220"></canvas></div></div>
-    </div>
-    <div class="grid-2">
-      <div class="card"><h3>${t5}</h3><div class="chart-wrap" id="chart-distribution-wrap"><canvas id="chart-distribution" height="220"></canvas></div></div>
-      <div class="card"><h3>Динаміка по періодах</h3><div class="chart-wrap"><canvas id="chart-trend" height="220"></canvas></div></div>
+    ${kcAtt ? `<div class="grid-2">
+      <div class="card"><h3>📊 Розподіл за зонами</h3><div class="chart-wrap" id="chart-distribution-wrap"><canvas id="chart-distribution" height="220"></canvas></div></div>
+      <div class="card"><h3>📈 Динаміка рівня знань</h3><div class="chart-wrap"><canvas id="chart-trend" height="220"></canvas></div></div>
+    </div>` : `${isRetailAtt() ? storeChartsHtml : ''}<div class="card"><h3>📈 Динаміка по періодах</h3><div class="chart-wrap"><canvas id="chart-trend" height="220"></canvas></div></div>`}` : `
+    <div class="pos-reg">
+    ${hasEngagement() ? `<div class="grid-2" id="eng-charts">
+      <div class="card by-position"><h3>👔 Залученість за посадами</h3><div class="chart-wrap"><canvas id="chart-eng-position" height="220"></canvas></div></div>
+      <div class="card"><h3>🗺 Залученість за регіонами</h3><div class="chart-wrap"><canvas id="chart-eng-region" height="220"></canvas></div></div>
+    </div>` : `<div class="grid-2">
+      <div class="card by-position"><h3>👔 ${t1}</h3><div class="chart-wrap"><canvas id="chart-position" height="220"></canvas></div></div>
+      <div class="card"><h3>${eR} ${t2}</h3><div class="chart-wrap"><canvas id="chart-region" height="220"></canvas></div></div>
     </div>`}
-    <div class="grid-2" id="store-charts" hidden>
-      <div class="card" id="store-progress-card"><h3 id="store-progress-title"></h3><div class="chart-wrap" id="store-progress-wrap"><canvas id="chart-store"></canvas></div></div>
-      <div class="card" id="store-score-card"><h3 id="store-score-title"></h3><div class="chart-wrap" id="store-score-wrap"><canvas id="chart-store-score"></canvas></div></div>
+    <div class="grid-2">
+      <div class="card by-position"><h3>👔 ${scoreTitle(t3)}</h3><div class="chart-wrap"><canvas id="chart-position-score" height="220"></canvas></div></div>
+      <div class="card"><h3>${eR} ${scoreTitle(t4)}</h3><div class="chart-wrap"><canvas id="chart-region-score" height="220"></canvas></div></div>
     </div>
+    </div>
+    ${isRetailDaily() ? `${storeChartsHtml}
+    <div class="grid-2">
+      <div class="card"><h3>📊 ${t5}</h3><div id="chart-distribution-wrap"></div></div>
+      <div class="card"><h3>📈 Динаміка по періодах</h3><div class="chart-wrap" style="height:150px"><canvas id="chart-trend"></canvas></div></div>
+    </div>` : `<div class="grid-2">
+      <div class="card"><h3>📊 ${t5}</h3><div class="chart-wrap" id="chart-distribution-wrap"><canvas id="chart-distribution" height="220"></canvas></div></div>
+      <div class="card"><h3>📈 Динаміка по періодах</h3><div class="chart-wrap"><canvas id="chart-trend" height="220"></canvas></div></div>
+    </div>`}`}
+    ${isRetailDaily() ? '' : storeChartsHtml}
     ${p || hideProgress ? '' : `
     <div class="card" id="topics-card" hidden>
-      <h3>Результати по темах</h3>
+      <div class="topics-head"><h3>🗂 Результати по темах</h3><div id="topics-kind"></div></div>
       <div class="table-scroll"><table class="data-table" id="topics-table"></table></div>
+      <div id="topics-pagination"></div>
       <div class="table-note">Натисніть на тему, щоб відфільтрувати по ній увесь дашборд.</div>
     </div>`}
     ${isSparseProject ? '' : `
-    <div class="card">
-      <h3>${hideProgress ? 'Магазини (від найгіршої оцінки)' : t6}</h3>
+    <div class="card" id="stores-card">
+      <h3>${eS} ${kcAtt ? 'Групи (від найнижчого рівня знань)' : hideProgress ? 'Магазини (від найгіршої оцінки)' : t6}</h3>
       <div class="table-scroll"><table class="data-table" id="stores-table"></table></div>
+      <div id="stores-pagination"></div>
     </div>`}
     <div class="card" id="employees-card">
       <div class="table-toolbar">
-        <h3 class="mt-0">Співробітники</h3>
+        <h3 class="mt-0">👥 Співробітники</h3>
         <div class="filter-field" style="min-width:260px;"><label for="employee-search">ПІБ працівника</label><input type="text" class="search-input" id="employee-search" placeholder="Пошук за ПІБ…"></div>
       </div>
       <div class="table-scroll"><table class="data-table" id="employees-table"></table></div>
@@ -1241,11 +1540,22 @@ function renderFiltersBar() {
   // Date, and ties from same-transaction inserts made re-sorting unstable).
   const sortedPeriods = [...state.periods].reverse();
   const selected = resolveSelectedPeriod();
+  const kcLastDone = isKcAtt() ? [...state.periods].reverse().find((p) => p.kind === 'quarter' && !p.current) : null;
 
+  // retail «Все навчання» / «Атестація»: the year first, then its quarters
+  const yearOf = (p) => (/\b(20\d{2})( рік)?$/.exec(p.label) || [])[1] || '';
+  const years = isRetailDaily() ? [...new Set(sortedPeriods.map(yearOf).filter(Boolean))].sort().reverse() : [];
+  const year = (selected && yearOf(selected)) || '';
+  const inYear = (p) => !year || !years.length || yearOf(p) === year || !yearOf(p);
+  const periodText = (p) => (years.length && year && yearOf(p) ? p.label.replace(/\s*20\d{2}$/, '') : p.label);
   const periodFieldHtml = `
+    ${years.length ? `<div class="filter-field">
+      <label>Рік</label>
+      <select id="f-year">${years.map((y) => `<option value="${y}" ${y === year ? 'selected' : ''}>${y}</option>`).join('')}</select>
+    </div>` : ''}
     <div class="filter-field">
       <label>Період</label>
-      <select id="f-period">${sortedPeriods.map((p) => `<option value="${p.id}" ${selected && p.id === selected.id ? 'selected' : ''}>${escapeHtml(p.label)}${periodIsCurrentQuarter(p) ? ' (поточний)' : ''}</option>`).join('')}</select>
+      <select id="f-period">${years.length && sortedPeriods.some((p) => isQuarterOf(p, year)) ? `<option value="y${year}" ${selected.wholeYear ? 'selected' : ''}>Увесь рік</option>` : ''}${sortedPeriods.filter(inYear).map((p) => `<option value="${p.id}" ${selected && p.id === selected.id ? 'selected' : ''}>${escapeHtml(periodText(p))}${isKcAtt() ? (p.current ? ' •' : p === kcLastDone ? ' · останній завершений' : '') : periodIsCurrentQuarter(p) ? ' (поточний)' : ''}</option>`).join('')}</select>
     </div>
   `;
 
@@ -1256,13 +1566,16 @@ function renderFiltersBar() {
   // For AEP, "Рівень" no longer drives state.filters.region (see below), so
   // it can't scope "Тип заходу" options the way Регіон scopes Магазин for
   // the other streams — always show every event type.
-  const stores = !aep && f.region ? (opts.storesByRegion[f.region] || [])
-    : Object.entries(opts.storesByRegion).filter(([reg]) => aep || isMyRegion(reg)).flatMap(([, v]) => v);
+  const kcFit = (reg, g) => !isKc() || kcUnitFits(reg, g);
+  const stores = (!aep && f.region ? (opts.storesByRegion[f.region] || []).map((g) => [f.region, g])
+    : Object.entries(opts.storesByRegion).filter(([reg]) => aep || isMyRegion(reg)).flatMap(([r, v]) => v.map((g) => [r, g])))
+    .filter(([r, g]) => kcFit(r, g)).map(([, g]) => g);
+  const kcRegionFits = (r) => !isKc() || (opts.storesByRegion[r] || [r]).some((g) => kcUnitFits(r, g));
 
-  const regionLabel = aep ? 'Рівень' : 'Регіон';
-  const regionAllLabel = aep ? 'Усі рівні' : (myRegionKeys() ? 'Усі мої регіони' : 'Усі регіони');
-  const storeLabel = aep ? 'Тип заходу' : 'Магазин';
-  const storeAllLabel = aep ? 'Усі типи' : 'Усі магазини';
+  const regionLabel = aep ? 'Рівень' : RL();
+  const regionAllLabel = aep ? 'Усі рівні' : isKc() ? 'Усі відділи' : (myRegionKeys() ? 'Усі мої регіони' : 'Усі регіони');
+  const storeLabel = aep ? 'Тип заходу' : SL();
+  const storeAllLabel = aep ? 'Усі типи' : isKc() ? 'Усі групи' : 'Усі магазини';
   const positionLabel = aep ? 'Тема' : 'Посада';
   const positionAllLabel = aep ? 'Усі теми' : 'Усі посади';
   // For AEP this is the REAL per-person tier (from the roster, matched
@@ -1273,10 +1586,16 @@ function renderFiltersBar() {
   // the source file never splits a session's plan by tier.
   const regionOptionsHtml = aep
     ? AEP_TIER_ORDER.map((t) => `<option value="${escapeHtml(t)}" ${t === state.aepTierFilter ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')
-    : opts.regions.filter(isMyRegion).map((r) => `<option value="${escapeHtml(r)}" ${r === f.region ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('');
+    : opts.regions.filter(isMyRegion).filter(kcRegionFits).map((r) => `<option value="${escapeHtml(r)}" ${r === f.region ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('');
 
+  const kcSel = (id, label, all, vals, cur) => `
+    <div class="filter-field">
+      <label>${label}</label>
+      <select id="${id}"><option value="">${all}</option>${vals.map((v) => `<option value="${escapeHtml(v)}" ${v === cur ? 'selected' : ''}>${escapeHtml(v)}</option>`).join('')}</select>
+    </div>`;
   el.innerHTML = `
     ${periodFieldHtml}
+    ${isKc() ? kcSel('f-company', 'Компанія', 'Усі', ['COMFY', 'Let’scall'], f.company) + (f.company === 'Let’scall' ? '' : kcSel('f-block', 'Блок', 'Усі блоки', KC_BLOCKS, f.block)) : ''}
     <div class="filter-field">
       <label>${regionLabel}</label>
       <select id="f-region"><option value="">${regionAllLabel}</option>${regionOptionsHtml}</select>
@@ -1285,7 +1604,7 @@ function renderFiltersBar() {
       <label>${storeLabel}</label>
       <select id="f-store"><option value="">${storeAllLabel}</option>${[...new Set(stores)].sort().map((s) => `<option value="${escapeHtml(s)}" ${s === f.store ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}</select>
     </div>
-    ${state.tab === 'attestation' ? `
+    ${state.tab === 'attestation' && !isKc() ? `
     <div class="filter-field">
       <label>Посада</label>
       <select id="f-att-position"><option value="">Усі посади</option>${ATTESTATION_STREAMS.filter((p) => streamHasData('attestation', p)).map((p) => `<option value="${escapeHtml(p)}" ${p === state.attestationPosition ? 'selected' : ''}>${escapeHtml(p)}</option>`).join('')}</select>
@@ -1294,29 +1613,19 @@ function renderFiltersBar() {
       <label>${positionLabel}</label>
       <select id="f-position"><option value="">${positionAllLabel}</option>${opts.positions.map((p) => `<option value="${escapeHtml(p)}" ${p === f.position ? 'selected' : ''}>${escapeHtml(p)}</option>`).join('')}</select>
     </div>`}
-    ${aep || isProjectStream() || !(opts.topics || []).length ? '' : `
+    ${aep || isProjectStream() || isKcDailyAll() || !(opts.topics || []).length ? '' : `
     <div class="filter-field filter-wide">
       <label>Тема</label>
       <select id="f-topic"><option value="">Усі теми</option>${opts.topics.map((t) => `<option value="${escapeHtml(t)}" ${t === f.topic ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')}</select>
     </div>`}
-    ${(aep || isSparseProject) ? '' : `
+    ${(aep || isSparseProject || isKc()) ? '' : `
     <div class="filter-field">
       <label>Сегмент</label>
       <select id="f-segment">
-        <option value="all" ${f.segment === 'all' ? 'selected' : ''}>Усі</option>
-        <option value="front" ${f.segment === 'front' ? 'selected' : ''}>Фронт</option>
-        <option value="back" ${f.segment === 'back' ? 'selected' : ''}>Бек</option>
-      </select>
-    </div>
-    <div class="filter-field">
-      <label>Перша лінія</label>
-      <select id="f-firstline">
-        <option value="all" ${f.firstLine === 'all' ? 'selected' : ''}>Усі</option>
-        <option value="only" ${f.firstLine === 'only' ? 'selected' : ''}>Тільки перша лінія</option>
-        <option value="exclude" ${f.firstLine === 'exclude' ? 'selected' : ''}>Без керівництва</option>
+        ${[['all', 'Усі'], ['front', 'Фронт'], ['back', 'Бек'], ['only', 'Перша лінія'], ['exclude', 'Без першої лінії']].map(([v, t]) => `<option value="${v}" ${v === (f.firstLine !== 'all' ? f.firstLine : f.segment) ? 'selected' : ''}>${t}</option>`).join('')}
       </select>
     </div>`}
-    <button class="btn btn-secondary btn-sm filter-reset" id="f-reset">Скинути фільтри</button>
+    <button class="btn btn-secondary btn-sm filter-reset" id="f-reset">Скинути</button>
   `;
 
   const noteEl = document.getElementById('last-updated-note');
@@ -1326,10 +1635,26 @@ function renderFiltersBar() {
     noteEl.textContent = d ? `Востаннє оновлено: ${d}` : '';
   }
 
-  document.getElementById('f-period').addEventListener('change', async (e) => {
-    state.selectedPeriodId = Number(e.target.value);
+  document.getElementById('f-year')?.addEventListener('change', async (e) => {
+    // the latest quarter of that year; «Увесь рік» stays «Увесь рік»
+    const y = e.target.value;
+    state.selectedPeriodId = selected.wholeYear && sortedPeriods.some((p) => isQuarterOf(p, y)) ? `y${y}` : sortedPeriods.find((p) => yearOf(p) === y).id;
     await refreshCurrentPeriodView();
   });
+  document.getElementById('f-period').addEventListener('change', async (e) => {
+    state.selectedPeriodId = /^y/.test(e.target.value) ? e.target.value : Number(e.target.value);
+    await refreshCurrentPeriodView();
+  });
+  const kcPick = (key) => async (e) => {
+    state.filters[key] = e.target.value;
+    if (key === 'company' && e.target.value === 'Let’scall') state.filters.block = '';
+    const f2 = state.filters, by = (state._filterOptions || {}).storesByRegion || {};
+    if (f2.region && !(by[f2.region] || []).some((g) => kcUnitFits(f2.region, g))) f2.region = '';
+    if (f2.store && !Object.entries(by).some(([d, gs]) => gs.includes(f2.store) && kcUnitFits(d, f2.store))) f2.store = '';
+    renderFiltersBar(); await refreshSummary(); await refreshDetails();
+  };
+  document.getElementById('f-company')?.addEventListener('change', kcPick('company'));
+  document.getElementById('f-block')?.addEventListener('change', kcPick('block'));
   document.getElementById('f-region').addEventListener('change', async (e) => {
     if (aep) {
       // Real per-person tier — filters the attendance widgets only, not the
@@ -1350,23 +1675,24 @@ function renderFiltersBar() {
   document.getElementById('f-att-position')?.addEventListener('change', async (e) => {
     // Each position is its own stream (own period ids) — switch stream but
     // stay on the same quarter and keep region / store.
-    const label = resolveSelectedPeriod()?.label;
+    const { label, wholeYear, id } = resolveSelectedPeriod() || {};
     const { region, store } = state.filters;
     state.attestationPosition = e.target.value || ATTESTATION_ALL;
     resetFilters();
     Object.assign(state.filters, { region, store });
     await fetchPeriods();
-    state.selectedPeriodId = state.periods.find((p) => p.label === label)?.id ?? null;
+    state.selectedPeriodId = wholeYear ? id : state.periods.find((p) => p.label === label)?.id ?? null;
     await refreshAll();
   });
   document.getElementById('f-topic')?.addEventListener('change', async (e) => {
     state.filters.topic = e.target.value; await refreshSummary(); await refreshDetails();
   });
+  // one list for both: front / back, or the first line (only it / all but it)
   document.getElementById('f-segment')?.addEventListener('change', async (e) => {
-    state.filters.segment = e.target.value; await refreshSummary(); await refreshDetails();
-  });
-  document.getElementById('f-firstline')?.addEventListener('change', async (e) => {
-    state.filters.firstLine = e.target.value; await refreshSummary(); await refreshDetails();
+    const v = e.target.value, line = v === 'only' || v === 'exclude';
+    state.filters.segment = line ? 'all' : v;
+    state.filters.firstLine = line ? v : 'all';
+    await refreshSummary(); await refreshDetails();
   });
   document.getElementById('f-reset').addEventListener('click', async () => {
     const keepPeriod = state.selectedPeriodId;
@@ -1388,7 +1714,83 @@ function renderFiltersBar() {
 
 /* ===================== KPI ===================== */
 
+function renderKcLessonsDepts() {
+  const el = document.getElementById('kc-lessons-depts');
+  if (!el) return;
+  const prev = (state.kcPrev && state.kcPrev.byRegion) || {};
+  const pl = state.kcPrev ? state.kcPrev.label : 'Попередній квартал';
+  const rows = Object.entries(state.summary.byRegion || {}).filter(([, b]) => b.count)
+    .map(([d, b]) => ({ d, n: b.count, eng: kcDone(b), prev: kcDone(prev[d]), mark: kcMark(b) }))
+    .sort((a, b) => (a.eng ?? 999) - (b.eng ?? 999));
+  el.innerHTML = `
+    <thead><tr><th>${RL()}</th><th>Осіб</th><th>% пройдених занять</th><th>${escapeHtml(pl)}</th><th>Сер. оцінка</th></tr></thead>
+    <tbody>${rows.map((r) => `<tr><td>${escapeHtml(r.d)}</td><td>${fmtNum(r.n)}</td><td>${progressCellHtml(r.eng)}</td>
+      <td>${r.prev === null ? '<span class="muted">—</span>' : `${fmtPct(r.prev)} <span class="${r.eng >= r.prev ? 'delta-up' : 'delta-down'}">${r.eng >= r.prev ? '▲' : '▼'}${num1(Math.abs(r.eng - r.prev))}</span>`}</td>
+      <td>${badgeHtml(r.mark)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Немає даних для обраних фільтрів</td></tr>'}</tbody>`;
+}
+
+/* ===================== КЦ «Щоденне навчання» · Усе ===================== */
+function kcDailyAllShellHtml() {
+  return `
+    <div class="last-updated-note" id="last-updated-note"></div>
+    <div class="filters" id="filters-bar"></div>
+    <div class="kpi-grid" id="kpi-grid"></div>
+    <div class="card"><h3>📚 Щоденне навчання: загальний результат</h3><div class="table-scroll"><table class="data-table" id="kc-daily-dirs"></table></div></div>
+    <div class="card"><h3>🏢 Співробітники за відділами</h3><div class="table-scroll"><table class="data-table" id="kc-daily-depts"></table></div>
+      <div class="table-note">«Усі призначення» – заняття й товарні теми разом («Звіт з АТТ» без «Для АТТ», без відповідей = 0%). «Заняття» – «Звіт по заняттях» КЦ, лише пройдені заняття.</div></div>`;
+}
+
+// КЦ lessons: % passed per bucket as a summable field for the bar charts
+const kcPct = (bucket) => Object.fromEntries(Object.entries(bucket || {}).map(([k, b]) => [k, { ...b, completed100: b.completed * 100 }]));
+const kcMark = (b) => (b && b.scoreCount ? b.scoreSum / b.scoreCount : null); // over people, passed lessons only (_detail_source in app.py)
+const kcDone = (b) => (b && b.assigned ? (b.completed / b.assigned) * 100 : null);
+const kcAll = (b) => (b && b.count ? b.progressSum / b.count : null);
+
+async function renderKcDailyAll(fp) {
+  const les = state.summary;
+  const label = resolveSelectedPeriod()?.label;
+  const mp = (state.kcMarksPeriods || []).find((p) => p.label === label);
+  const marks = mp ? await api(`/api/summary?${qs({ streamType: 'kc_marks', streamKey: 'all', periodId: mp.id, ...fp })}`) : null;
+  if (!state.kcManagers) state.kcManagers = await api('/api/kc-managers'); // shared with «Навчання керівників» and «Огляд»
+  const km = kcManagersOverview(state.kcManagers); // by year, the filters don't apply; null = no data -> no tile, no row
+  const kmScore = km && km.s != null ? km.s * 100 : null;
+  const t = les.totals, m = marks ? marks.totals : null;
+  const tiles = [
+    { label: 'Середній бал: усі призначення', value: m ? fmtPct(kcAll(m)) : '—', accent: accentOf(m ? kcAll(m) : null), sub: m ? `заняття + товарні · ${fmtNum(m.count)} осіб` : `немає даних за ${label || 'період'}` },
+    { label: 'Середній бал за заняттями', value: fmtPct(kcMark(t)), accent: accentOf(kcMark(t)), sub: `лише пройдені · ${fmtNum(t.scoreCount)} осіб з оцінкою` },
+    { label: '% пройдених занять', value: fmtPct(kcDone(t)), accent: accentOf(kcDone(t)), sub: `пройдено ${fmtNum(t.completed)} з ${fmtNum(t.assigned)}` },
+    ...(km ? [{ label: 'Керівники: середній бал тесту', value: fmtPct(kmScore), accent: accentOf(kmScore), sub: `${km.y} рік · складено ${fmtNum(km.taken)} з ${fmtNum(km.cnt)} · без фільтрів` }] : []),
+  ];
+  const grid = document.getElementById('kpi-grid');
+  if (!grid) return; // the user moved on while it loaded
+  grid.innerHTML = tiles.map((tl) => `<div class="kpi-tile ${tl.accent ? `accent-${tl.accent}` : ''}"><div class="kpi-value">${tl.value}</div><div class="kpi-label">${escapeHtml(tl.label)}</div><div class="kpi-sub">${escapeHtml(tl.sub)}</div></div>`).join('');
+  grid.style.gridTemplateColumns = window.matchMedia('(max-width: 860px)').matches ? '' : `repeat(${tiles.length}, 1fr)`;
+  document.getElementById('kc-daily-dirs').innerHTML = `
+    <thead><tr><th>Напрям навчання</th><th>Аудиторія</th><th>Осіб</th><th>Призначень</th><th>% пройдено</th><th>Результат</th></tr></thead>
+    <tbody>
+      <tr><td>Заняття</td><td>Співробітники</td><td>${fmtNum(t.count)}</td><td>${fmtNum(t.assigned)}</td><td>${progressCellHtml(kcDone(t))}</td><td>${badgeHtml(kcMark(t))}</td></tr>
+      <tr><td>Усі призначення (заняття + товарні)</td><td>Співробітники</td><td>${m ? fmtNum(m.count) : '—'}</td><td class="muted">—</td><td class="muted" title="Feed віддає лише загальну оцінку людини, без кількості призначень">—</td><td>${m ? badgeHtml(kcAll(m)) : '—'}</td></tr>
+      ${km ? `<tr><td>Навчання керівників (${km.y} рік, без фільтрів)</td><td>Керівники</td><td>${fmtNum(km.n)}</td><td>${fmtNum(km.cnt)}</td><td title="Складено тестів / призначено тем">${progressCellHtml(km.cnt ? (km.taken / km.cnt) * 100 : null)}</td><td>${badgeHtml(kmScore)}</td></tr>` : ''}
+    </tbody>`;
+  const depts = [...new Set([...Object.keys(les.byRegion || {}), ...Object.keys((marks && marks.byRegion) || {})])];
+  const rows = depts.map((d) => {
+    const l = (les.byRegion || {})[d], a = marks && marks.byRegion[d];
+    return { d, n: Math.max(l ? l.count + l.noAssignment : 0, a ? a.count : 0), all: kcAll(a), z: kcMark(l), done: kcDone(l) };
+  }).sort((x, y) => (x.all ?? 999) - (y.all ?? 999));
+  document.getElementById('kc-daily-depts').innerHTML = `
+    <thead><tr><th>${RL()}</th><th>Осіб</th><th>Усі призначення</th><th>Заняття</th><th>% пройдених занять</th></tr></thead>
+    <tbody>${rows.map((r) => `<tr><td>${escapeHtml(r.d)}</td><td>${fmtNum(r.n)}</td><td>${badgeHtml(r.all)}</td><td>${badgeHtml(r.z)}</td><td>${progressCellHtml(r.done)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Немає даних для обраних фільтрів</td></tr>'}</tbody>`;
+}
+
+// one row of tiles; a narrower window – 3 (5–6 tiles) or 4 in a row, as on «Огляд»; '' = the CSS default
+function tileCols(n) {
+  if (n > 7 || window.matchMedia('(max-width: 860px)').matches) return '';
+  const cols = n > 4 && window.matchMedia('(max-width: 1180px)').matches ? (n <= 6 ? 3 : 4) : n;
+  return `repeat(${cols}, minmax(0, 1fr))`;
+}
+
 function renderKPIs() {
+  if (!document.getElementById('kpi-grid')) return; // «Все навчання» роздробу: the «Залученість» block instead
   const t = state.summary.totals;
   let tiles;
   if (isAepStream()) {
@@ -1411,12 +1813,10 @@ function renderKPIs() {
       const heldCount = (b.sessions || []).filter((se) => se.held).length;
       return s + (b.count ? b.assigned * (heldCount / b.count) : 0);
     }, 0);
-    const projectedEngagement = projectedTotal !== null && plannedForHeld > 0
-      ? fmtPct((projectedTotal / plannedForHeld) * 100)
-      : fmtPct(null);
+    const projected = projectedTotal !== null && plannedForHeld > 0 ? (projectedTotal / plannedForHeld) * 100 : null;
     tiles = [
-      { label: 'Загальна залученість', value: fmtPct(avg(t.completed * 100, t.assigned)), accent: 'green' },
-      { label: 'Прогнозована залученість', value: projectedEngagement, accent: 'green' },
+      { label: 'Загальна залученість', value: fmtPct(avg(t.completed * 100, t.assigned)), accent: accentOf(heldSessions ? avg(t.completed * 100, t.assigned) : null) },
+      { label: 'Прогнозована залученість', value: fmtPct(projected), accent: accentOf(projected) },
       { label: 'Заплановано сесій', value: fmtNum(t.count), accent: '' },
       { label: 'Проведено сесій', value: fmtNum(heldSessions), accent: '' },
     ];
@@ -1424,13 +1824,37 @@ function renderKPIs() {
     const notActive = t.count - t.active;
     tiles = [
       { label: 'Залучено', value: fmtNum(t.count), accent: '' },
-      { label: 'Фактично бере участь', value: fmtNum(t.active), accent: 'green' },
-      { label: '% хоч раз взяли участь', value: fmtPct(avg(t.active * 100, t.count)), accent: 'green' },
-      { label: 'Ще не розпочали', value: fmtNum(notActive), accent: 'red' },
-      { label: '% проходження тестів', value: fmtPct(avg(t.testsCompletedSum * 100, t.testsAssignedSum)), accent: 'green' },
+      { label: 'Фактично бере участь', value: fmtNum(t.active), accent: '' },
+      { label: '% хоч раз взяли участь', value: fmtPct(avg(t.active * 100, t.count)), accent: accentOf(avg(t.active * 100, t.count)) },
+      { label: 'Ще не розпочали', value: fmtNum(notActive), accent: accentOf(avg(notActive * 100, t.count), true) },
+      { label: '% проходження тестів', value: fmtPct(avg(t.testsCompletedSum * 100, t.testsAssignedSum)), accent: accentOf(avg(t.testsCompletedSum * 100, t.testsAssignedSum)) },
       { label: 'Складено тестів', value: `${fmtNum(t.testsCompletedSum)} з ${fmtNum(t.testsAssignedSum)}`, accent: '' },
-      { label: 'Середній % тестів', value: fmtPct(avg(t.testsSum, t.count)), accent: '' },
-      { label: 'Середній % ДЗ', value: fmtPct(avg(t.homeworkPercentSum, t.count)), accent: '' },
+      { label: 'Середній % тестів', value: fmtPct(avg(t.testsSum, t.count)), accent: accentOf(avg(t.testsSum, t.count)) },
+      { label: 'Середній % ДЗ', value: fmtPct(avg(t.homeworkPercentSum, t.count)), accent: accentOf(avg(t.homeworkPercentSum, t.count)) },
+    ];
+  } else if (isKcDaily()) {
+    // the training team's lessons view: % passed vs the previous quarter, the
+    // mark per assignment with 0% for an unpassed lesson
+    const pv = state.kcPrev && state.kcPrev.totals;
+    const eng = kcDone(t), pe = pv ? kcDone(pv) : null;
+    const delta = eng !== null && pe !== null ? ` <span class="kpi-delta ${eng >= pe ? 'up' : 'down'}">${eng >= pe ? '▲' : '▼'} ${num1(Math.abs(eng - pe))} п.</span>` : '';
+    tiles = [
+      { label: `% пройдених занять${pv ? ` (${state.kcPrev.label}: ${fmtPct(pe)})` : ''}`, value: fmtPct(eng) + delta, accent: accentOf(eng) },
+      { label: 'Середня оцінка', hint: true, value: fmtPct(kcMark(t)), accent: accentOf(kcMark(t)) },
+      { label: `Співробітників у вибірці · пройшли все: ${fmtNum(t.p100 || 0)}`, value: fmtNum(t.count), accent: '' },
+      { label: `Ще не розпочали · ${fmtPct(avg(t.notStarted * 100, t.count))}`, value: fmtNum(t.notStarted), accent: accentOf(avg(t.notStarted * 100, t.count), true) },
+      { label: 'Без призначених занять', value: fmtNum(t.noAssignment), accent: 'muted' },
+    ];
+  } else if (isKcAtt()) {
+    // knowledge level = average mark over everyone, no answers = 0%
+    const d = state.summary.distribution || { lt40: 0, from40to69: 0, from70to89: 0, gte90: 0 };
+    const risk = d.lt40 + d.from40to69 - t.notStarted;
+    tiles = [
+      { label: 'Рівень знань', value: fmtPct(avg(t.progressSum, t.count)), accent: accentOf(avg(t.progressSum, t.count)) },
+      { label: 'Оцінка ≥ 90%', value: `${fmtNum(d.gte90)} · ${fmtPct(avg(d.gte90 * 100, t.count))}`, accent: '' },
+      { label: 'Зона ризику (< 70%)', value: `${fmtNum(risk)} · ${fmtPct(avg(risk * 100, t.count))}`, accent: accentOf(avg(risk * 100, t.count), true) },
+      { label: 'Без відповідей', value: fmtNum(t.notStarted), accent: 'muted' },
+      { label: 'Співробітників у вибірці', value: fmtNum(t.count), accent: '' },
     ];
   } else if (isProdavetsAttestation()) {
     // No real assigned/completed/progress data for this stream (see
@@ -1439,18 +1863,18 @@ function renderKPIs() {
     // fetch_sellers_report) — so engagement is the share that has one.
     const totalPeople = t.count + t.noAssignment + (t.scoreOnly || 0);
     tiles = [
-      { label: 'Середня оцінка', value: fmtPct(avg(t.scoreSum, t.scoreCount)), accent: 'green' },
-      { label: 'Залученість', value: fmtPct(avg((t.count - t.notStarted) * 100, t.count)), accent: 'green' },
+      { label: 'Середня оцінка', value: fmtPct(avg(t.scoreSum, t.scoreCount)), accent: accentOf(avg(t.scoreSum, t.scoreCount)) },
+      { label: 'Залученість', value: fmtPct(avg((t.count - t.notStarted) * 100, t.count)), accent: accentOf(avg((t.count - t.notStarted) * 100, t.count)) },
       { label: 'Співробітників у вибірці', value: fmtNum(totalPeople), accent: '' },
-      { label: 'Ще не розпочали', value: fmtNum(t.notStarted), accent: 'red' },
+      { label: 'Ще не розпочали', value: fmtNum(t.notStarted), accent: accentOf(avg(t.notStarted * 100, t.count), true) },
     ];
   } else {
     const totalPeople = t.count + t.noAssignment + (t.scoreOnly || 0);
     tiles = [
-      { label: 'Середній прогрес', value: fmtPct(avg(t.progressSum, t.count)), accent: 'green' },
-      { label: 'Середня оцінка', value: fmtPct(avg(t.scoreSum, t.scoreCount)), accent: 'green' },
+      { label: 'Середній прогрес', value: fmtPct(avg(t.progressSum, t.count)), accent: accentOf(avg(t.progressSum, t.count)) },
+      { label: 'Середня оцінка', hint: isRetailAtt(), value: fmtPct(avg(t.scoreSum, t.scoreCount)), accent: accentOf(avg(t.scoreSum, t.scoreCount)) },
       { label: 'Співробітників у вибірці', value: fmtNum(totalPeople), accent: '' },
-      { label: 'Ще не розпочали', value: fmtNum(t.notStarted), accent: 'red' },
+      { label: 'Ще не розпочали', value: fmtNum(t.notStarted), accent: accentOf(avg(t.notStarted * 100, t.count), true) },
       { label: 'Без призначеного навчання', value: fmtNum(t.noAssignment), accent: 'muted' },
       { label: 'Призначено занять', value: fmtNum(t.assigned), accent: '' },
       { label: 'Пройдено занять', value: fmtNum(t.completed), accent: '' },
@@ -1460,15 +1884,14 @@ function renderKPIs() {
   grid.innerHTML = tiles.map((tl) => `
     <div class="kpi-tile ${tl.accent ? `accent-${tl.accent}` : ''}">
       <div class="kpi-value">${tl.value}</div>
-      <div class="kpi-label">${escapeHtml(tl.label)}</div>
+      <div class="kpi-label">${tl.hint ? scoreTitle(escapeHtml(tl.label)) : escapeHtml(tl.label)}</div>
     </div>`).join('');
   // Up to 7 tiles fit comfortably in a single row (one exact column per
   // tile); beyond that (the 8-tile project view) falls back to the default
   // 4-per-row wrap from .kpi-grid — one long row of 8 skinny tiles reads
   // worse than two balanced rows of 4. Skipped on narrow screens so the
   // mobile 2-per-row fallback (see the @media rule) still applies.
-  const isNarrow = window.matchMedia('(max-width: 860px)').matches;
-  grid.style.gridTemplateColumns = (!isNarrow && tiles.length <= 7) ? `repeat(${tiles.length}, 1fr)` : '';
+  grid.style.gridTemplateColumns = tileCols(tiles.length);
 }
 
 /* ===================== charts ===================== */
@@ -1478,7 +1901,50 @@ function destroyChart(key) {
 }
 
 function barChartColors(values) {
-  return values.map((v) => STATUS_COLORS[statusBucket(v)] || '#c7cad1');
+  return values.map((v) => STATUS_COLORS[statusBucket(v)] || '#dadada');
+}
+
+// a click on a row of a «за посадами» / «за регіонами» / «за магазинами» chart (the bar, its name
+// or the empty part) = the same choice in the filter above; the picked one
+// again — clears it. Goes through the <select>, so only what it offers can be
+// picked (a regional team — its own regions).
+function wireChartFilter(chartKey, ctx, labels) {
+  const ids = /position/i.test(chartKey) ? ['f-position', 'f-att-position'] : /region/i.test(chartKey) ? ['f-region'] : /^store/.test(chartKey) ? ['f-store'] : [];
+  const at = (e) => {
+    const chart = state.charts[chartKey], sel = ids.map((id) => document.getElementById(id)).find(Boolean);
+    const y = chart && chart.scales.y;
+    if (!sel || !y || e.offsetY < y.top || e.offsetY > y.bottom) return null;
+    const name = labels[y.getValueForPixel(e.offsetY)];
+    return name && [...sel.options].some((o) => o.value === name) ? { sel, name } : null;
+  };
+  ctx.style.cursor = '';
+  ctx.onmousemove = ids.length ? (e) => { ctx.style.cursor = at(e) ? 'pointer' : ''; } : null;
+  ctx.onclick = ids.length ? (e) => {
+    const hit = at(e);
+    if (!hit) return;
+    hit.sel.value = hit.sel.value === hit.name ? '' : hit.name;
+    hit.sel.dispatchEvent(new Event('change'));
+  } : null;
+}
+
+const peopleWord = (n) => (n % 10 === 1 && n % 100 !== 11 ? 'особа' : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? 'особи' : 'осіб');
+
+// «40% · 3 особи» after each bar: the value and how many people it is counted over
+function barCountLabels(counts, strong) {
+  return {
+    id: 'barCountLabels',
+    afterDatasetsDraw(chart) {
+      const c = chart.ctx;
+      c.save();
+      c.font = `11px ${Chart.defaults.font.family}`;
+      c.textAlign = 'left'; c.textBaseline = 'middle';
+      chart.getDatasetMeta(0).data.forEach((bar, i) => {
+        c.fillStyle = strong[i] ? '#5b5f69' : '#a9acb4';
+        c.fillText(`${fmtPct(chart.data.datasets[0].data[i])} · ${counts[i]} ${peopleWord(counts[i])}`, bar.x + 6, bar.y);
+      });
+      c.restore();
+    },
+  };
 }
 
 function renderBucketBarChart(chartKey, canvasId, bucket, sumField, countField = 'count', highlight = []) {
@@ -1489,19 +1955,173 @@ function renderBucketBarChart(chartKey, canvasId, bucket, sumField, countField =
     .map(([k, b]) => [k, avg(b[sumField], b[countField])])
     .filter(([, v]) => v !== null)
     .sort((a, b) => a[1] - b[1]);
+  const options = chartBarOptions(entries.map((e) => e[0]), highlight);
+  if (isKc() && chartKey.startsWith('position')) {
+    // many long position names: a row for each, in up to two lines (full name in the tooltip)
+    ctx.parentElement.style.height = `${Math.max(220, entries.length * 32 + 50)}px`;
+    const lines = (t) => {
+      const out = [''];
+      t.split(' ').forEach((w) => {
+        const cur = out[out.length - 1];
+        if (cur && cur.length + w.length >= 30) out.push(w); else out[out.length - 1] = cur ? `${cur} ${w}` : w;
+      });
+      return out.length > 2 ? [out[0], `${out[1]}…`] : out;
+    };
+    options.scales.y = { ticks: { autoSkip: false, font: { size: 11 }, callback: (v, i) => lines(entries[i][0]) } };
+  }
+  // retail, by store: few people behind each bar, and 0% has no bar
+  const withCounts = isRetailDaily() && chartKey.startsWith('store');
+  if (withCounts) options.layout = { padding: { right: 92 } };
   state.charts[chartKey] = new Chart(ctx, {
     type: 'bar',
     data: {
       labels: entries.map((e) => e[0]),
       datasets: [{ data: entries.map((e) => Math.round(e[1] * 10) / 10), backgroundColor: highlightColors(entries, highlight), borderRadius: 6 }],
     },
-    options: chartBarOptions(entries.map((e) => e[0]), highlight),
+    options,
+    plugins: withCounts ? [barCountLabels(entries.map((e) => bucket[e[0]][countField]), entries.map((e) => !hlList(highlight).length || hlList(highlight).includes(e[0])))] : [],
+  });
+  wireChartFilter(chartKey, ctx, entries.map((e) => e[0]));
+}
+
+const positionBucket = () => (state.positionCompare ? state.positionCompare.byPosition : state.summary.byPosition);
+const positionHighlight = () => (state.positionCompare ? state.positionCompare.highlight : []);
+
+function renderPositionChart() {
+  const field = isProjectStream() ? 'testsSum' : isKcDaily() ? 'completed100' : 'progressSum';
+  const byPos = isKc() ? Object.fromEntries(Object.entries(state.summary.byPosition).filter(([k]) => isKcChartPosition(k))) : positionBucket();
+  renderBucketBarChart('position', 'chart-position', isKcDaily() ? kcPct(byPos) : byPos, field, isKcDaily() ? 'assigned' : 'count', positionHighlight());
+}
+
+// one store picked (retail «Все навчання» / «Атестація», КЦ — one group): it by position,
+// a click on a position opens its people. Three answers come separately — the
+// summary, the people and (for «Все навчання») the engagement; drawn once all are here.
+function startStorePositions(periodId, fp) {
+  const card = document.getElementById('store-positions-card');
+  const on = !!(card && fp.store);
+  document.body.classList.toggle('one-store', on);
+  if (card) card.hidden = !on;
+  if (!on) { state.sp = null; return null; }
+  const prev = state.sp;
+  const sp = state.sp = { store: fp.store, topic: !!fp.topic, open: prev && prev.store === fp.store ? prev.open : new Set(), sum: null, rows: null };
+  state.engData = null;
+  card.innerHTML = `<h3>${isKc() ? '👥' : '🏪'} ${escapeHtml(fp.store)} · за посадами</h3><p class="muted">Завантаження…</p>`;
+  const { streamType, streamKey } = currentStream();
+  api(`/api/details?${qs({ streamType, streamKey, periodId, ...fp, sort: 'progress', dir: 'asc', limit: 1000 })}`)
+    .then((d) => { sp.rows = d.rows; }, () => { sp.failed = true; })
+    .then(renderStorePositions);
+  return sp;
+}
+
+// a person's topics, opened under their row by a click («Співробітники» and the
+// store by position). Sellers' АТТ gives one mark without topics — not opened.
+const hasPersonTopics = (p) => (isRetailDaily() || isKcDaily()) && !isProdavetsAttestation() && !p.scoreOnly && p.assigned > 0;
+const ptState = () => state.pt || (state.pt = { open: new Set(), data: {} });
+function personKey(p) {
+  const { streamType, streamKey } = currentStream();
+  return qs({ streamType, streamKey, periodId: resolveSelectedPeriod()?.id || '', store: p.store, position: p.position, attPosition: p.attPosition || '', name: p.name });
+}
+const PT_STATUS = { done: ['good', 'Пройдено'], missed: ['red', 'Не пройдено'], open: ['yellow', 'Ще триває'] };
+
+// nameHtml — the first cell's content, rest — the other cells
+function personRowHtml(p, nameHtml, rest, cols) {
+  if (!hasPersonTopics(p)) return `<tr><td>${nameHtml}</td>${rest}</tr>`;
+  const key = personKey(p), open = ptState().open.has(key), d = ptState().data[key];
+  const dash = '<span class="muted">—</span>';
+  let sub = '';
+  if (open) {
+    const body = !d ? '<p class="muted">Завантаження…</p>'
+      : d.failed ? '<p class="muted">Не вдалося завантажити теми. Натисніть на співробітника ще раз.</p>'
+      : !d.topics.length ? '<p class="muted">За цей період є лише підсумкові дані, без тем.</p>'
+      : `<table class="data-table"><thead><tr><th>Тема</th><th>Статус</th><th>Термін</th><th>Дата проходження</th><th>Оцінка</th></tr></thead><tbody>${d.topics.map((x) => `
+        <tr><td>${escapeHtml(x.topic)}</td><td><span class="badge status-${PT_STATUS[x.status][0]}">${PT_STATUS[x.status][1]}</span></td><td>${fmtFeedDate(x.end) || dash}</td><td>${fmtFeedDate(x.doneAt) || dash}</td><td>${x.score === null ? dash : badgeHtml(x.score)}</td></tr>`).join('')}</tbody></table>`;
+    sub = `<tr class="sub-row"><td colspan="${cols}">${body}</td></tr>`;
+  }
+  return `<tr class="open-row" data-pt="${escapeHtml(key)}"><td><button type="button" class="sp-btn" aria-expanded="${open}"><span class="sp-arr" aria-hidden="true">▸</span>${nameHtml}</button></td>${rest}</tr>${sub}`;
+}
+
+function wirePersonRows(root, rerender) {
+  root.querySelectorAll('tr[data-pt]').forEach((tr) => {
+    tr.onclick = async () => {
+      const key = tr.dataset.pt, st = ptState();
+      if (!st.open.delete(key)) st.open.add(key);
+      rerender();
+      const again = [...root.querySelectorAll('tr[data-pt]')].find((x) => x.dataset.pt === key);
+      if (again) again.querySelector('.sp-btn').focus({ preventScroll: true });
+      if (!st.open.has(key) || (st.data[key] && !st.data[key].failed)) return;
+      delete st.data[key];
+      try { st.data[key] = await api(`/api/person-topics?${key}`); } catch (e) { st.data[key] = { failed: true }; }
+      if (root.isConnected && st.open.has(key)) rerender();
+    };
   });
 }
 
-function renderPositionChart() {
-  const field = isProjectStream() ? 'testsSum' : 'progressSum';
-  renderBucketBarChart('position', 'chart-position', state.summary.byPosition, field);
+function renderStorePositions() {
+  const sp = state.sp, card = document.getElementById('store-positions-card');
+  if (!sp || !card) return;
+  const title = `<h3>${isKc() ? '👥' : '🏪'} ${escapeHtml(sp.store)} · за посадами</h3>`;
+  if (sp.failed) { card.innerHTML = `${title}<p class="muted">Не вдалося завантажити дані цього блоку.</p>`; return; }
+  const eng = hasEngagement();
+  if (!sp.sum || !sp.rows || (eng && !state.engData)) return; // the rest isn't here yet
+  if (!sp.rows.length) { card.innerHTML = `${title}<p class="muted">Немає співробітників для обраних фільтрів</p>`; return; }
+  const markOnly = isProdavetsAttestation(); // «Продавець», КЦ attestation: one final mark, nothing else
+  const kcAtt = isKcAtt(); // its mark: no answers = 0%, everyone counts
+  const dash = '<span class="muted">—</span>';
+  const people = {};
+  sp.rows.forEach((p) => { const k = p.attPosition || p.position; (people[k] = people[k] || []).push(p); }); // named as in the summary
+  const line = (rows, b, e) => {
+    const counted = rows.filter((p) => p.assigned > 0 && !p.scoreOnly);
+    return {
+      n: rows.length, progress: eng ? engAvg(e) : isKcDaily() ? kcDone(b) ?? null : avg(b.progressSum, b.count), score: avg(b[scoreFields()[0]], b[scoreFields()[1]]),
+      idle: counted.length ? counted.filter((p) => !(p.progress > 0)).length : null,
+    };
+  };
+  const engPos = (eng && state.engData.byPosition) || {};
+  const list = Object.entries(people).map(([pos, rows]) => ({ pos, rows, ...line(rows, sp.sum.byPosition[pos] || {}, engPos[pos]) }));
+  const rank = (l) => (markOnly ? l.score : l.progress ?? l.score) ?? 1000; // nothing to show — last
+  list.sort((a, b) => rank(a) - rank(b) || a.pos.localeCompare(b.pos, 'uk'));
+  const cells = (l) => `<td>${fmtNum(l.n)}</td>${markOnly ? '' : `<td>${l.progress === null ? dash : progressCellHtml(l.progress)}</td>`}<td>${l.score === null ? dash : badgeHtml(l.score)}</td>${markOnly ? '' : `<td>${l.idle === null ? dash : fmtNum(l.idle)}</td>`}`;
+  const cols = markOnly ? 3 : 5;
+  const mark = (p) => (kcAtt ? badgeHtml(p.progress) : p.score === null || p.score === undefined || !(p.scoreOnly || p.assigned > 0) ? dash : badgeHtml(p.score));
+  const personCells = markOnly ? (p) => `<td>${mark(p)}</td>`
+    : sp.topic ? (p) => `<td>${p.completed > 0 ? 'Так' : '<span class="muted">Ні</span>'}</td><td>${mark(p)}</td><td>${fmtFeedDate(p.doneAt) || dash}</td>`
+    : (p) => (p.scoreOnly ? `<td>${dash}</td><td>${dash}</td><td>${dash}</td>` : `<td>${fmtNum(p.assigned)}</td><td>${fmtNum(p.completed)}</td><td>${p.assigned > 0 ? progressCellHtml(p.progress) : dash}</td>`) + `<td>${mark(p)}</td>`;
+  const heads = markOnly ? ['Оцінка'] : sp.topic ? ['Пройдено', 'Оцінка', 'Дата проходження'] : ['Призначено', 'Пройдено', 'Прогрес', 'Оцінка'];
+  const peopleHtml = (rows) => `<tr class="sub-row"><td colspan="${cols}"><table class="data-table"><thead><tr><th>ПІБ</th>${heads.map((h) => `<th>${h}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map((p) => personRowHtml(p, escapeHtml(p.name), personCells(p), heads.length + 1)).join('')}</tbody></table></td></tr>`;
+  const left = card.querySelector('.table-scroll')?.scrollLeft || 0; // phone: keep the sideways scroll
+  card.innerHTML = `${title}
+    <div class="table-scroll"><table class="data-table sp-table">
+      <thead><tr><th>Посада</th><th>Осіб</th>${markOnly ? '' : `<th>${eng ? 'Залученість' : isKcDaily() ? '% пройдених занять' : 'Прогрес'}</th>`}<th>${kcAtt ? 'Рівень знань' : 'Середня оцінка'}</th>${markOnly ? '' : '<th>Ще не розпочали</th>'}</tr></thead>
+      <tbody><tr class="sp-total"><td>Усього по ${isKc() ? 'групі' : 'магазину'}</td>${cells(line(sp.rows, sp.sum.totals, eng && state.engData.groups && state.engData.groups.all))}</tr>
+      ${list.map((l, i) => { const open = sp.open.has(l.pos); return `<tr class="sp-pos open-row" data-i="${i}"><td><button type="button" class="sp-btn" aria-expanded="${open}"><span class="sp-arr" aria-hidden="true">▸</span>${escapeHtml(l.pos)}</button></td>${cells(l)}</tr>${open ? peopleHtml(l.rows) : ''}`; }).join('')}</tbody>
+    </table></div>
+    <div class="table-note">Натисніть на посаду, щоб побачити співробітників${markOnly ? '' : ', а на співробітника – його теми'}.${eng ? ' Залученість враховує лише заняття, термін яких минув, і не враховує новачків до 30 днів, тому може відрізнятися від прогресу людей у списку.' : ''}${eng && sp.topic ? ' Фільтр теми на неї не діє.' : ''}</div>`;
+  card.querySelector('.table-scroll').scrollLeft = left;
+  wirePersonRows(card, renderStorePositions);
+  card.querySelectorAll('.sp-pos').forEach((tr) => {
+    tr.onclick = () => {
+      const { pos } = list[Number(tr.dataset.i)];
+      if (!sp.open.delete(pos)) sp.open.add(pos);
+      renderStorePositions();
+      card.querySelector(`.sp-pos[data-i="${tr.dataset.i}"] .sp-btn`).focus({ preventScroll: true });
+    };
+  });
+}
+
+// «Залученість за магазинами» of the picked region. Its data and the summary
+// (which shows the row) come separately — called after each of them.
+function renderStoreEngagement() {
+  const sc = state.storeCompare, d = state.engData, card = document.getElementById('store-progress-card');
+  if (!card || !sc || !d) return; // the other half isn't here yet
+  const by = d.byStore && d.byStore.region === sc.region ? d.byStore.stores : {};
+  const n = Object.values(by).filter((b) => b.n).length;
+  card.hidden = !n;
+  destroyChart('store');
+  if (!n) return;
+  document.getElementById('store-progress-title').textContent = `🏪 Залученість за ${SL(true)} · ${sc.region}`;
+  document.getElementById('store-progress-wrap').style.height = `${Math.max(220, n * 26 + 50)}px`;
+  renderBucketBarChart('store', 'chart-store', by, 'sum', 'n', sc.highlight);
 }
 
 // «за магазинами регіону»: shown only when a region (or a store) is picked
@@ -1516,30 +2136,36 @@ function renderStoreCharts() {
   const n = Object.keys(sc.byStore).length;
   const h = `${Math.max(220, n * 26 + 50)}px`;
   ['store-progress-wrap', 'store-score-wrap'].forEach((id) => { document.getElementById(id).style.height = h; });
-  document.getElementById('store-progress-title').textContent = `${project ? 'Середній результат тестів' : 'Прогрес'} за магазинами · ${sc.region}`;
-  document.getElementById('store-score-title').textContent = `${project ? 'Середній результат ДЗ' : 'Середня оцінка'} за магазинами · ${sc.region}`;
+  document.getElementById('store-progress-title').textContent = `${isKc() ? '👥' : '🏪'} ${project ? 'Середній результат тестів' : hasEngagement() ? 'Залученість' : 'Прогрес'} за ${SL(true)} · ${sc.region}`;
+  document.getElementById('store-score-title').textContent = `${isKc() ? '👥' : '🏪'} ${project ? 'Середній результат ДЗ' : isKcAtt() ? 'Рівень знань' : 'Середня оцінка'} за ${SL(true)} · ${sc.region}`;
   document.getElementById('store-progress-card').hidden = scoreOnly;
-  if (!scoreOnly) renderBucketBarChart('store', 'chart-store', sc.byStore, project ? 'testsSum' : 'progressSum', 'count', sc.highlight);
-  renderBucketBarChart('storeScore', 'chart-store-score', sc.byStore, project ? 'homeworkPercentSum' : 'scoreSum', project ? 'count' : 'scoreCount', sc.highlight);
+  if (hasEngagement()) renderStoreEngagement();
+  else if (!scoreOnly) renderBucketBarChart('store', 'chart-store', sc.byStore, project ? 'testsSum' : 'progressSum', 'count', sc.highlight);
+  renderBucketBarChart('storeScore', 'chart-store-score', sc.byStore, project ? 'homeworkPercentSum' : scoreFields()[0], project ? 'count' : scoreFields()[1], sc.highlight);
 }
 
 const regionBucket = () => (state.regionCompare ? state.regionCompare.byRegion : state.summary.byRegion);
 const regionHighlight = () => (state.regionCompare ? state.regionCompare.highlight : []);
 
 function renderRegionChart() {
-  const field = isProjectStream() ? 'testsSum' : 'progressSum';
-  renderBucketBarChart('region', 'chart-region', regionBucket(), field, 'count', regionHighlight());
+  const field = isProjectStream() ? 'testsSum' : isKcDaily() ? 'completed100' : 'progressSum';
+  renderBucketBarChart('region', 'chart-region', isKcDaily() ? kcPct(regionBucket()) : regionBucket(), field, isKcDaily() ? 'assigned' : 'count', regionHighlight());
 }
 
 function renderPositionScoreChart() {
-  const field = isProjectStream() ? 'homeworkPercentSum' : 'scoreSum';
-  const countField = isProjectStream() ? 'count' : 'scoreCount';
-  renderBucketBarChart('positionScore', 'chart-position-score', state.summary.byPosition, field, countField);
+  const field = isProjectStream() ? 'homeworkPercentSum' : scoreFields()[0];
+  const countField = isProjectStream() ? 'count' : scoreFields()[1];
+  // КЦ: which positions are shown — see isKcChartPosition
+  // «Все навчання» роздробу: no IT specialists while they are taught through АТТ (as in «Залученість»), unless picked
+  const noIt = hasEngagement() && itByAtt((resolveSelectedPeriod() || {}).label);
+  const show = isKc() ? isKcChartPosition : noIt ? (k) => !IT_POSITIONS.includes(k) || k === state.filters.position : () => true;
+  const byPos = Object.fromEntries(Object.entries(positionBucket()).filter(([k]) => show(k)));
+  renderBucketBarChart('positionScore', 'chart-position-score', byPos, field, countField, positionHighlight());
 }
 
 function renderRegionScoreChart() {
-  const field = isProjectStream() ? 'homeworkPercentSum' : 'scoreSum';
-  const countField = isProjectStream() ? 'count' : 'scoreCount';
+  const field = isProjectStream() ? 'homeworkPercentSum' : scoreFields()[0];
+  const countField = isProjectStream() ? 'count' : scoreFields()[1];
   renderBucketBarChart('regionScore', 'chart-region-score', regionBucket(), field, countField, regionHighlight());
 }
 
@@ -1561,6 +2187,7 @@ function renderEngagementChart(chartKey, canvasId, bucket, highlight = []) {
     },
     options: chartBarOptions(entries.map((e) => e[0]), highlight),
   });
+  wireChartFilter(chartKey, ctx, entries.map((e) => e[0]));
 }
 
 function renderPositionEngagementChart() {
@@ -1587,29 +2214,82 @@ function chartBarOptions(labels = [], highlight = []) {
     ticks: {
       callback: (v, i) => (hl.includes(labels[i]) ? `▶ ${labels[i]}` : labels[i]),
       font: (c) => ({ weight: hl.includes(labels[c.index]) ? 'bold' : 'normal' }),
-      color: (c) => (hl.includes(labels[c.index]) ? '#1f2228' : '#9a9da5'),
+      color: (c) => (hl.includes(labels[c.index]) ? '#484848' : '#9a9da5'),
     },
   } : {};
   return {
     indexAxis: 'y',
     responsive: true,
     maintainAspectRatio: false,
-    plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => `${c.parsed.x}%` } } },
+    plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => fmtPct(c.parsed.x) } } },
     scales: { x: { min: 0, max: 100, ticks: { callback: (v) => `${v}%` } }, y },
   };
+}
+
+// a strip with a legend, as in «Стартове навчання» of КЦ; parts: [label, people, colour]
+function distStripHtml(sub, n, parts) {
+  return `<p class="muted dist-sub">${sub}</p>
+      <div class="kcs-stack">${parts.map(([l, v, c]) => (v ? `<i style="width:${(v / n) * 100}%;background:${c}" title="${escapeHtml(l)}: ${v}"></i>` : '')).join('')}</div>
+      <div class="kcs-legend">${parts.map(([l, v, c]) => `<span><b style="background:${c}"></b>${escapeHtml(l)} <strong>${fmtNum(v)}</strong> <span class="muted">${fmtPct((v / n) * 100)}</span></span>`).join('')}</div>`;
 }
 
 function renderDistributionChart() {
   destroyChart('distribution');
   const wrap = document.getElementById('chart-distribution-wrap');
   if (!wrap) return; // hidden — e.g. progress-based distribution is meaningless for Продавець
+  const eng = hasEngagement() ? state.engData : null;
+  if (hasEngagement() && !(eng && eng.dist && eng.groups.all.n)) {
+    wrap.innerHTML = `<p class="muted" style="padding:24px 0; text-align:center;">${eng ? 'Немає даних для обраних фільтрів' : 'Завантаження…'}</p>`;
+    return;
+  }
+  if (eng) {
+    const n = eng.groups.all.n;
+    const parts = [['Не пройшли жодного', eng.dist.p0, STATUS_COLORS.red], ['Пройшли 1–49%', eng.dist.p1_49, STATUS_COLORS.orange],
+      ['Пройшли 50–99%', eng.dist.p50_99, STATUS_COLORS.yellow], ['Пройшли все', eng.dist.p100, STATUS_COLORS.good]];
+    wrap.innerHTML = distStripHtml(`${fmtNum(n)} осіб, за тим самим правилом, що й залученість`, n, parts);
+    return;
+  }
   const d = state.summary.distribution;
   if (!d) {
     wrap.innerHTML = '<p class="muted" style="padding:24px 0; text-align:center;">Розподіл недоступний для цього періоду (завантажений до появи цього графіка).</p>';
     return;
   }
+  if (isRetailAtt()) {
+    const n = Object.values(d).reduce((a, b) => a + b, 0);
+    const colors = [STATUS_COLORS.red, STATUS_COLORS.orange, STATUS_COLORS.yellow, STATUS_COLORS.good];
+    wrap.innerHTML = n ? distStripHtml(`${fmtNum(n)} ${peopleWord(n)} із призначеною атестацією${state.attestationPosition === ATTESTATION_ALL ? ', крім продавців' : ''}`, n,
+      ['lt40', 'from40to69', 'from70to89', 'gte90'].map((k, i) => [DISTRIBUTION_LABELS[k], d[k], colors[i]])) : '<p class="muted" style="padding:24px 0; text-align:center;">Немає даних для обраних фільтрів</p>';
+    return;
+  }
   wrap.innerHTML = '<canvas id="chart-distribution" height="220"></canvas>';
   const ctx = document.getElementById('chart-distribution');
+  if (isKcDaily()) {
+    const t = state.summary.totals || {};
+    state.charts.distribution = new Chart(ctx, {
+      type: 'doughnut',
+      data: {
+        labels: ['0%', '1–49%', '50–99%', '100%'],
+        datasets: [{ data: [t.p0 || 0, t.p1_49 || 0, t.p50_99 || 0, t.p100 || 0],
+          backgroundColor: [STATUS_COLORS.red, STATUS_COLORS.orange, STATUS_COLORS.yellow, STATUS_COLORS.good], borderWidth: 0 }],
+      },
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } } } },
+    });
+    return;
+  }
+  if (isKcAtt()) {
+    // the training team's zones; no answers (0%) shown apart from the risk zone
+    const none = (state.summary.totals || {}).notStarted || 0;
+    state.charts.distribution = new Chart(ctx, {
+      type: 'doughnut',
+      data: {
+        labels: ['Без відповідей', 'Зона ризику (< 70%)', '70–89%', '≥ 90%'],
+        datasets: [{ data: [none, d.lt40 + d.from40to69 - none, d.from70to89, d.gte90],
+          backgroundColor: ['#dadada', STATUS_COLORS.red, STATUS_COLORS.yellow, STATUS_COLORS.good], borderWidth: 0 }],
+      },
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } } } },
+    });
+    return;
+  }
   state.charts.distribution = new Chart(ctx, {
     type: 'doughnut',
     data: {
@@ -1636,34 +2316,65 @@ function renderTrendChart() {
     ctx.getContext('2d').clearRect(0, 0, ctx.width, ctx.height);
     return;
   }
-  const primaryLabel = state.periods[0]?.primaryLabel || 'Середній прогрес, %';
-  const secondaryLabel = state.periods[0]?.secondaryLabel || 'Середня оцінка, %';
+  // КЦ: one kind at a time (years / quarters / months — whichever is picked)
+  const kind = isKcAtt() ? (resolveSelectedPeriod() || {}).kind : null;
+  const periods = kind ? state.periods.filter((p) => p.kind === kind) : state.periods;
+  const eng = hasEngagement(), byFilters = isRetailDaily(); // byFilters: filled by fillTrend
+  const primaryLabel = kind ? 'Рівень знань, %' : eng ? 'Залученість, %' : state.periods[0]?.primaryLabel || 'Середній прогрес, %';
+  const secondaryLabel = kind ? 'Оцінка тих, хто відповідав, %' : state.periods[0]?.secondaryLabel || 'Середня оцінка, %';
   state.charts.trend = new Chart(ctx, {
     type: 'line',
     data: {
-      labels: state.periods.map((p) => p.label),
+      labels: periods.map((p) => p.label + (p.current ? ' •' : '')),
       datasets: [
-        { label: primaryLabel, data: state.periods.map((p) => p.avgPrimary), borderColor: STATUS_COLORS.good, backgroundColor: STATUS_COLORS.good, tension: 0.25 },
-        { label: secondaryLabel, data: state.periods.map((p) => p.avgSecondary), borderColor: '#4a7dfc', backgroundColor: '#4a7dfc', tension: 0.25 },
+        { label: primaryLabel, data: periods.map((p) => (byFilters ? null : p.avgPrimary)), borderColor: STATUS_COLORS.good, backgroundColor: STATUS_COLORS.good, tension: 0.25 },
+        { label: secondaryLabel, data: periods.map((p) => (byFilters ? null : p.avgSecondary)), borderColor: '#5f6666', backgroundColor: '#5f6666', tension: 0.25 },
       ],
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
       scales: { y: { min: 0, max: 100, ticks: { callback: (v) => `${v}%` } } },
-      plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } } },
+      plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } },
+        tooltip: { callbacks: { label: (c) => `${c.dataset.label.replace(/, %$/, '')}: ${fmtPct(c.parsed.y)}` } } },
     },
   });
+}
+
+// one light request per period, remembered until its report is uploaded again
+// «Динаміка» of retail «Все навчання» / «Атестація»: both lines under the page's
+// filters (the first one: engagement / progress), one request of each kind per period, kept for the filters already seen (a
+// topic changes the score only, as in the rest of the page)
+async function fillTrend(fp) {
+  const chart = state.charts.trend, periods = state.periods;
+  if (!chart) return;
+  const req = state.trendReq = {};
+  const cache = state.engTrend || (state.engTrend = {});
+  const get = (url, value) => cache[url] || (cache[url] = api(url).then(value).catch(() => { delete cache[url]; return null; }));
+  const r2 = (v) => (v === null ? null : Math.round(v * 100) / 100);
+  const { streamType, streamKey } = currentStream();
+  const share = (t, sum, count) => (t && t[count] ? r2(t[sum] / t[count]) : null);
+  const eng = hasEngagement();
+  const [first, sums] = await Promise.all([
+    eng ? Promise.all(periods.map((p) => get(`/api/engagement?${qs({ periodId: p.id, ...fp, topic: '' })}`, (d) => (d.groups ? r2(engAvg(d.groups.all)) : null)))) : null,
+    Promise.all(periods.map((p) => get(`/api/summary?${qs({ streamType, streamKey, periodId: p.id, ...fp })}`, (d) => [share(d.totals, 'progressSum', 'count'), share(d.totals, 'scoreSum', 'scoreCount')]))),
+  ]);
+  const lines = [first || sums.map((v) => v && v[0]), sums.map((v) => v && v[1])];
+  if (state.trendReq !== req || state.charts.trend !== chart) return; // other filters / another tab meanwhile
+  lines.forEach((vals, i) => { chart.data.datasets[i].data = vals; });
+  chart.update();
 }
 
 /* ===================== stores table ===================== */
 
 function renderStoresTable() {
+  const card = document.getElementById('stores-card');
+  if (card) card.hidden = !!state.filters.store; // one store picked — nothing to compare
   if (!document.getElementById('stores-table')) return; // hidden for sparse projects (e.g. Leader Hub)
   const project = isProjectStream();
   const scoreOnly = !project && isProdavetsAttestation();
-  const primaryField = project ? 'testsSum' : (scoreOnly ? 'scoreSum' : 'progressSum');
-  const primaryCountField = scoreOnly ? 'scoreCount' : 'count';
+  const primaryField = project ? 'testsSum' : (scoreOnly ? scoreFields()[0] : 'progressSum');
+  const primaryCountField = scoreOnly ? scoreFields()[1] : 'count';
   const secondaryField = project ? 'homeworkPercentSum' : 'scoreSum';
   const secondaryCountField = project ? 'count' : 'scoreCount';
   const rows = Object.entries(state.summary.byStore).map(([store, b]) => ({
@@ -1677,14 +2388,17 @@ function renderStoresTable() {
   const rank = (r) => (project ? ((r.primary ?? 0) + (r.secondary ?? 0)) / 2 : r.primary);
   rows.sort((a, b) => rank(a) - rank(b));
 
-  const primaryLabel = project ? '% тестів' : (scoreOnly ? 'Оцінка' : 'Прогрес');
+  const primaryLabel = project ? '% тестів' : isKcAtt() ? 'Рівень знань' : (scoreOnly ? 'Оцінка' : 'Прогрес');
   const secondaryLabel = project ? '% ДЗ' : 'Оцінка';
   const peopleLabel = project ? 'Залучено' : 'Осіб';
 
   const table = document.getElementById('stores-table');
+  const pager = document.getElementById('stores-pagination');
+  pager.innerHTML = paginationBarHtml('stores', rows.length);
+  wirePagination(pager, 'stores', renderStoresTable);
   table.innerHTML = `
-    <thead><tr><th>Магазин</th><th>Регіон</th><th>${primaryLabel}</th>${scoreOnly ? '' : `<th>${secondaryLabel}</th>`}<th>${peopleLabel}</th></tr></thead>
-    <tbody>${rows.map((r) => `
+    <thead><tr><th>${SL()}</th><th>${RL()}</th><th>${primaryLabel}</th>${scoreOnly ? '' : `<th>${secondaryLabel}</th>`}<th>${peopleLabel}</th></tr></thead>
+    <tbody>${pageSlice('stores', rows).map((r) => `
       <tr>
         <td>${escapeHtml(r.store)}</td>
         <td>${escapeHtml(r.region)}</td>
@@ -1707,18 +2421,59 @@ async function refreshTopicsTable() {
   const { topic, ...params } = filterParams();
   const data = await api(`/api/topics?${qs({ streamType, streamKey, periodId, ...params })}`);
   card.hidden = !data.topics.length;
+  // other filters — from the first page; a click on a topic keeps the page
+  const scope = JSON.stringify([streamType, streamKey, periodId, params]);
+  if (state.topicsScope !== scope) { state.topicsScope = scope; getPageState('topics').page = 0; }
+  renderTopicsTable(data.topics);
+}
+
+const TOPIC_COLS = [['topic', 'Тема'], ['start', 'Дата призначення'], ['assigned', 'Призначено'], ['completed', 'Пройшли'],
+  ['completionPct', '% проходження'], ['avgScore', 'Середня оцінка']];
+
+function renderTopicsTable(topics) {
+  // until a header is clicked: «Все навчання» роздробу — the newest first, elsewhere — the most assigned
+  const sort = state.topicSort || { col: hasEngagement() ? 'start' : 'assigned', dir: 'desc' };
+  const sign = sort.dir === 'asc' ? 1 : -1;
+  // «Все навчання» роздробу: lessons for many / made for one or a few people
+  const box = document.getElementById('topics-kind');
+  let shown = topics;
+  if (hasEngagement()) {
+    const kinds = { mass: topics.filter((t) => !t.individual), single: topics.filter((t) => t.individual) };
+    const kind = state.topicKind || 'mass';
+    shown = kinds[kind];
+    box.innerHTML = [['mass', 'Масові', 'Призначено 5 і більше людям у мережі'], ['single', 'Індивідуальні', 'Призначено менш ніж 5 людям у мережі']]
+      .map(([k, l, h]) => `<button type="button" class="position-chip ${k === kind ? 'active' : ''}" data-kind="${k}" title="${h}">${l} · ${kinds[k].length}</button>`).join('');
+    box.querySelectorAll('[data-kind]').forEach((b) => b.addEventListener('click', () => { state.topicKind = b.dataset.kind; getPageState('topics').page = 0; renderTopicsTable(topics); }));
+  } else box.innerHTML = '';
+  const rows = [...shown].sort((a, b) => {
+    const x = a[sort.col] ?? null; const y = b[sort.col] ?? null;
+    if (x === null || y === null) return (x === null) - (y === null); // no value — always last
+    const c = typeof x === 'string' ? x.localeCompare(y, 'uk') : x - y;
+    return c * sign || b.assigned - a.assigned;
+  });
+  const date = (v) => (v ? `${v.slice(8, 10)}.${v.slice(5, 7)}.${v.slice(0, 4)}` : '—');
   const table = document.getElementById('topics-table');
   table.innerHTML = `
-    <thead><tr><th>Тема</th><th>Призначено</th><th>Пройшли</th><th>% проходження</th><th>Середня оцінка</th></tr></thead>
-    <tbody>${data.topics.map((t) => `
+    <thead><tr>${TOPIC_COLS.map(([k, l]) => `<th class="sortable" data-sort="${k}" title="Сортувати">${l}${k === sort.col ? (sort.dir === 'asc' ? ' ▲' : ' ▼') : SORT_IDLE}</th>`).join('')}</tr></thead>
+    <tbody>${pageSlice('topics', rows).map((t) => `
       <tr class="clickable-row${t.topic === state.filters.topic ? ' selected-row' : ''}" data-topic="${escapeHtml(t.topic)}">
         <td>${escapeHtml(t.topic)}</td>
+        <td>${date(t.start)}</td>
         <td>${fmtNum(t.assigned)}</td>
         <td>${fmtNum(t.completed)}</td>
         <td>${progressCellHtml(t.completionPct)}</td>
-        <td>${t.avgScore !== null ? badgeHtml(t.avgScore) : '<span class="muted">без тесту</span>'}</td>
-      </tr>`).join('')}</tbody>
+        <td>${t.avgScore !== null ? badgeHtml(t.avgScore) : '<span class="muted">ще немає оцінок</span>'}</td>
+      </tr>`).join('') || `<tr><td colspan="${TOPIC_COLS.length}" class="muted">Немає таких занять для обраних фільтрів</td></tr>`}</tbody>
   `;
+  const pager = document.getElementById('topics-pagination');
+  pager.innerHTML = paginationBarHtml('topics', rows.length);
+  wirePagination(pager, 'topics', () => renderTopicsTable(topics));
+  table.querySelectorAll('th[data-sort]').forEach((th) => th.addEventListener('click', () => {
+    const col = th.dataset.sort;
+    state.topicSort = { col, dir: col === sort.col ? (sort.dir === 'desc' ? 'asc' : 'desc') : col === 'topic' ? 'asc' : 'desc' };
+    getPageState('topics').page = 0;
+    renderTopicsTable(topics);
+  }));
   table.querySelectorAll('tr[data-topic]').forEach((tr) => {
     tr.addEventListener('click', async () => {
       state.filters.topic = state.filters.topic === tr.dataset.topic ? '' : tr.dataset.topic;
@@ -1818,6 +2573,7 @@ async function refreshAepNameSuggestions() {
   const dismissals = dismissData.dismissals || [];
   const dupPairs = dupData.duplicates || [];
   const dupDismissals = dupDismissData.dismissals || [];
+  if (!card.isConnected) return; // the user moved on while it loaded
   card.hidden = suggestions.length === 0 && aliases.length === 0 && dismissals.length === 0
     && dupPairs.length === 0 && dupDismissals.length === 0;
   if (!card.hidden) renderAepNameSuggestions(suggestions, aliases, dismissals, dupPairs, dupDismissals);
@@ -1831,7 +2587,7 @@ function renderAepNameSuggestions(suggestions, aliases, dismissals, dupPairs, du
       <span class="muted">схоже на:</span>
       ${s.candidates.map((c) => `
         <button class="btn btn-secondary btn-sm aep-merge-btn" data-raw="${escapeHtml(s.nameNorm)}" data-target="${c.rosterId}">
-          Об'єднати з «${escapeHtml(c.rosterName)}» (${c.similarity}%)
+          Об'єднати з «${escapeHtml(c.rosterName)}» (${fmtPct(c.similarity)})
         </button>
       `).join('')}
       <button class="btn btn-secondary btn-sm aep-dismiss-btn" data-raw="${escapeHtml(s.nameNorm)}">Не об'єднувати</button>
@@ -2036,8 +2792,8 @@ function renderAepTierKpis(tiers) {
   const total = Object.values(tiers).reduce((s, b) => s + b.uniquePeople, 0);
   const tiles = [
     { label: 'Учасників всього', value: fmtNum(total), accent: '' },
-    { label: 'Чемпіони', value: fmtNum(uniquePeople('Apple чемпіон')), accent: 'green' },
-    { label: 'Резервісти', value: fmtNum(uniquePeople('Резервіст')), accent: 'yellow' },
+    { label: 'Чемпіони', value: fmtNum(uniquePeople('Apple чемпіон')), accent: '' },
+    { label: 'Резервісти', value: fmtNum(uniquePeople('Резервіст')), accent: '' },
     { label: 'Інші (не програмні)', value: fmtNum(uniquePeople('Інші учасники')), accent: '' },
   ];
   document.getElementById('aep-tier-kpi-grid').innerHTML = tiles.map((tl) => `
@@ -2150,7 +2906,7 @@ function renderAepNoShowsTable() {
 }
 
 function progressCellHtml(value) {
-  const bucket = statusBucket(value) || 'red';
+  const bucket = statusBucket(value) || 'none';
   const pct = Math.max(0, Math.min(100, value || 0));
   return `<div class="progress-cell">
     <div class="progress-bar-track"><div class="progress-bar-fill fill-${bucket}" style="width:${pct}%"></div></div>
@@ -2159,17 +2915,19 @@ function progressCellHtml(value) {
 }
 
 function badgeHtml(value) {
-  const bucket = statusBucket(value) || 'red';
+  const bucket = statusBucket(value) || 'none';
   return `<span class="badge status-${bucket}">${fmtPct(value)}</span>`;
 }
 
 /* ===================== employees table ===================== */
 
+const SORT_IDLE = '<span class="arr idle"> ⇅</span>';
+// post and store in small print under the name (people tables)
+const personCellHtml = (r) => `<div class="p-name">${escapeHtml(r.name)}<div class="p-sub">${escapeHtml([r.position, r.store].filter(Boolean).join(' · '))}</div></div>`;
+
 const EMPLOYEE_COLUMNS = [
-  { key: 'region', label: 'Регіон' },
-  { key: 'store', label: 'Магазин' },
-  { key: 'position', label: 'Посада' },
   { key: 'name', label: 'ПІБ' },
+  { key: 'region', label: 'Регіон' },
   { key: 'assigned', label: 'Призначено' },
   { key: 'completed', label: 'Пройдено' },
   { key: 'progress', label: 'Прогрес' },
@@ -2177,10 +2935,8 @@ const EMPLOYEE_COLUMNS = [
 ];
 
 const PROJECT_EMPLOYEE_COLUMNS = [
-  { key: 'region', label: 'Регіон' },
-  { key: 'store', label: 'Магазин' },
-  { key: 'position', label: 'Посада' },
   { key: 'name', label: 'ПІБ' },
+  { key: 'region', label: 'Регіон' },
   { key: 'testsCompletedCount', label: 'Тестів складено' },
   { key: 'testsPercent', label: '% тестів' },
   { key: 'homeworkPercent', label: '% ДЗ' },
@@ -2189,10 +2945,8 @@ const PROJECT_EMPLOYEE_COLUMNS = [
 // With a topic selected (see /api/details?topic=): one row per person for
 // that topic — passed or not, its mark, and when.
 const TOPIC_EMPLOYEE_COLUMNS = [
-  { key: 'region', label: 'Регіон' },
-  { key: 'store', label: 'Магазин' },
-  { key: 'position', label: 'Посада' },
   { key: 'name', label: 'ПІБ' },
+  { key: 'region', label: 'Регіон' },
   { key: 'completed', label: 'Пройдено' },
   { key: 'score', label: 'Оцінка' },
   { key: 'doneAt', label: 'Дата проходження' },
@@ -2204,10 +2958,8 @@ function fmtFeedDate(s) {
 }
 
 const ATTESTATION_SCORE_ONLY_COLUMNS = [
-  { key: 'region', label: 'Регіон' },
-  { key: 'store', label: 'Магазин' },
-  { key: 'position', label: 'Посада' },
   { key: 'name', label: 'ПІБ' },
+  { key: 'region', label: 'Регіон' },
   { key: 'score', label: 'Оцінка' },
 ];
 
@@ -2217,29 +2969,22 @@ function renderEmployeesTable() {
   const project = isProjectStream();
   const scoreOnly = !project && isProdavetsAttestation();
   const byTopic = !project && !scoreOnly && !!state.filters.topic;
-  const columns = project ? PROJECT_EMPLOYEE_COLUMNS
+  const columns = (project ? PROJECT_EMPLOYEE_COLUMNS
     : scoreOnly ? ATTESTATION_SCORE_ONLY_COLUMNS
-    : byTopic ? TOPIC_EMPLOYEE_COLUMNS : EMPLOYEE_COLUMNS;
+    : byTopic ? TOPIC_EMPLOYEE_COLUMNS : EMPLOYEE_COLUMNS).map(unitCol);
   const pageRows = pageSlice('employees', rows);
 
   const bodyHtml = byTopic
-    ? pageRows.map((r) => `
-      <tr>
+    ? pageRows.map((r) => personRowHtml(r, personCellHtml(r), `
         <td>${escapeHtml(r.region)}</td>
-        <td>${escapeHtml(r.store)}</td>
-        <td>${escapeHtml(r.position)}</td>
-        <td>${escapeHtml(r.name)}</td>
         <td>${r.completed > 0 ? 'Так' : '<span class="muted">Ні</span>'}</td>
         <td>${r.score !== null && r.score !== undefined ? badgeHtml(r.score) : '<span class="muted">—</span>'}</td>
-        <td>${fmtFeedDate(r.doneAt) || '<span class="muted">—</span>'}</td>
-      </tr>`).join('')
+        <td>${fmtFeedDate(r.doneAt) || '<span class="muted">—</span>'}</td>`, columns.length)).join('')
     : project
     ? pageRows.map((r) => `
       <tr>
+        <td>${personCellHtml(r)}</td>
         <td>${escapeHtml(r.region)}</td>
-        <td>${escapeHtml(r.store)}</td>
-        <td>${escapeHtml(r.position)}</td>
-        <td>${escapeHtml(r.name)}</td>
         <td>${fmtNum(r.testsCompletedCount)} з ${fmtNum(r.testsAssignedCount)}</td>
         <td>${progressCellHtml(r.testsPercent)}</td>
         <td>${badgeHtml(r.homeworkPercent)}</td>
@@ -2247,27 +2992,20 @@ function renderEmployeesTable() {
     : scoreOnly
     ? pageRows.map((r) => `
       <tr>
+        <td>${personCellHtml(r)}</td>
         <td>${escapeHtml(r.region)}</td>
-        <td>${escapeHtml(r.store)}</td>
-        <td>${escapeHtml(r.position)}</td>
-        <td>${escapeHtml(r.name)}</td>
         <td>${badgeHtml(r.score)}</td>
       </tr>`).join('')
-    : pageRows.map((r) => `
-      <tr>
+    : pageRows.map((r) => personRowHtml(r, personCellHtml(r), `
         <td>${escapeHtml(r.region)}</td>
-        <td>${escapeHtml(r.store)}</td>
-        <td>${escapeHtml(r.position)}</td>
-        <td>${escapeHtml(r.name)}</td>
         <td>${r.scoreOnly ? '<span class="muted">—</span>' : fmtNum(r.assigned)}</td>
         <td>${r.scoreOnly ? '<span class="muted">—</span>' : fmtNum(r.completed)}</td>
         <td>${progressCellHtml(r.assigned > 0 && !r.scoreOnly ? r.progress : null)}</td>
-        <td>${r.scoreOnly ? (r.progress > 0 ? badgeHtml(r.score) : '<span class="muted">—</span>') : r.assigned > 0 ? badgeHtml(r.score) : '<span class="muted">—</span>'}</td>
-      </tr>`).join('');
+        <td>${r.scoreOnly ? (r.progress > 0 ? badgeHtml(r.score) : '<span class="muted">—</span>') : r.assigned > 0 && r.score !== null ? badgeHtml(r.score) : '<span class="muted">—</span>'}</td>`, columns.length)).join('');
 
   const emptyLabel = 'Немає співробітників для обраних фільтрів';
   table.innerHTML = `
-    <thead><tr>${columns.map((c) => `<th data-col="${c.key}" class="${state.sort.col === c.key ? 'sorted' : ''}">${escapeHtml(c.label)}${state.sort.col === c.key ? (state.sort.dir === 'asc' ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead>
+    <thead><tr>${columns.map((c) => `<th data-col="${c.key}" class="${state.sort.col === c.key ? 'sorted' : ''}">${escapeHtml(c.label)}${state.sort.col === c.key ? (state.sort.dir === 'asc' ? ' ▲' : ' ▼') : SORT_IDLE}</th>`).join('')}</tr></thead>
     <tbody>${bodyHtml || `<tr><td colspan="${columns.length}" class="muted">${emptyLabel}</td></tr>`}</tbody>
   `;
   table.querySelectorAll('th[data-col]').forEach((th) => {
@@ -2278,12 +3016,14 @@ function renderEmployeesTable() {
       await refreshDetails();
     });
   });
+  wirePersonRows(table, renderEmployeesTable);
 
   const note = document.getElementById('employees-note');
   const peopleLabel = project ? 'учасників' : 'співробітників';
   note.textContent = total > shown
     ? `Показано перші ${shown} з ${total} ${peopleLabel} — уточніть фільтри або пошук, щоб звузити список.`
     : `Показано ${shown} з ${total} ${peopleLabel}.`;
+  if (rows.some(hasPersonTopics)) note.textContent += ' Натисніть на співробітника, щоб побачити його теми.';
 
   const pager = document.getElementById('employees-pagination');
   pager.innerHTML = paginationBarHtml('employees', rows.length);
@@ -2312,104 +3052,110 @@ function lastUpdatedFor(streamType, streamKey) {
   return s ? fmtUploadedAt(s.lastUpdated) : null;
 }
 
-function lastUpdatedHintHtml(streamType, streamKey) {
-  const d = lastUpdatedFor(streamType, streamKey);
-  return `<div class="field-hint">${d ? `Востаннє оновлено: ${d}` : 'Ще не завантажувалось'}</div>`;
+// a styled file field: the browser's own button speaks the system language
+function filePickHtml(id, accept, multiple) {
+  return `<label class="file-pick"><input type="file" id="${id}" accept="${accept}"${multiple ? ' multiple' : ''}><span class="btn btn-secondary btn-sm">${multiple ? 'Обрати файли' : 'Обрати файл'}</span><span class="file-pick-name" data-empty="Файл не обрано">Файл не обрано</span></label>`;
 }
 
 function openUploadModal() {
   const root = document.getElementById('modal-root');
   const now = new Date();
   const currentQuarter = Math.floor(now.getMonth() / 3) + 1;
-  const currentYear = now.getFullYear();
+  const kc = !!(state.sessionData && state.sessionData.kcAccess);
+  const up = state.uploads || {};
+  const latest = (...v) => v.filter(Boolean).sort().pop() || null;
+  const when = (iso) => fmtUploadedAt(iso) || 'ще не завантажувалось';
+  const XL = '.xls,.xlsx';
+  const attDates = state.streams.filter((x) => x.streamType === 'attestation').map((x) => x.lastUpdated);
+  const overall = (state.streams.find((x) => x.streamType === 'overall') || {}).lastUpdated;
+  // one section = one source of data, one button; opened one at a time
+  const section = (id, title, sub, date, body, btn) => `
+    <details class="up-sec" name="up-sec" id="sec-${id}">
+      <summary><span class="up-sec-t"><b>${title}</b><span>${sub}</span></span><span class="up-sec-d">${when(date)}</span></summary>
+      <div class="up-sec-b">${body}
+        <div class="up-sec-f"><span class="field-hint" id="${id}-status"></span><button type="button" class="btn btn-primary btn-sm" id="${id}-go">${btn}</button></div>
+      </div>
+    </details>`;
+  const field = (label, control, hint) => `<div class="field-group"><div class="up-label">${label}</div>${control}${hint ? `<div class="field-hint">${hint}</div>` : ''}</div>`;
+  const dates = (list) => `<ul class="up-dates">${list.map(([n, d, what]) => `<li><span><b>${n}</b>${what ? ` – ${what}` : ''}</span><span>${when(d)}</span></li>`).join('')}</ul>`;
+
   root.innerHTML = `
     <div class="modal-backdrop" id="upload-backdrop">
-      <div class="modal">
-        <button class="modal-close" id="upload-close">✕</button>
-        <h2>Завантажити дані</h2>
-        <p class="modal-subtitle">Оберіть Excel-файли (.xls), вивантажені з LMS, і виберіть період.</p>
-
-        <div class="field-group">
-          <label>Період</label>
-          <div style="display:flex; gap:8px;">
-            <select id="up-quarter">
-              ${[1, 2, 3, 4].map((q) => `<option value="${q}" ${q === currentQuarter ? 'selected' : ''}>${q} квартал</option>`).join('')}
-            </select>
-            <input type="number" id="up-year" value="${currentYear}" style="width:100px;">
-          </div>
-          <div class="field-hint">Завантаження за той самий квартал ЗАМІНЮЄ попередні дані цього кварталу (не створює дублікат) — можна вивантажувати оновлений файл посеред кварталу скільки завгодно разів.</div>
+      <div class="modal up-modal">
+        <button class="modal-close" id="upload-close" aria-label="Закрити">✕</button>
+        <h2>Завантажити дані вручну</h2>
+        <p class="modal-subtitle" id="up-sub">Оберіть, що оновлюєте. Дата – останнє завантаження.</p>
+        <div id="up-sections">
+          ${section('up-lms', 'Звіти за квартал', 'Все навчання, атестація, проєкти', latest(overall, ...attDates), `
+            <p class="field-hint up-note">Все навчання й атестація оновлюються з Feed самі. Вручну – якщо Feed недоступний. Новий файл замінює дані за вибраний квартал.</p>
+            ${field('Період', `<div class="up-period"><select id="up-quarter" aria-label="Квартал">${[1, 2, 3, 4].map((q) => `<option value="${q}" ${q === currentQuarter ? 'selected' : ''}>${q} квартал</option>`).join('')}</select><input type="number" id="up-year" aria-label="Рік" value="${now.getFullYear()}"></div>`)}
+            ${field('Загальний звіт', filePickHtml('up-overall', XL))}
+            ${field('Атестація', filePickHtml('up-attestation', XL, true), 'По файлу на посаду, посада визначається сама.')}
+            ${field('Проєкт', `<select id="up-project-select" aria-label="Проєкт"><option value="">Без проєкту</option>${state.projects.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('')}<option value="__new__">+ Новий проєкт</option></select>
+              <div id="up-project-files" hidden><input type="text" id="up-project-name-new" aria-label="Назва нового проєкту" placeholder="Назва нового проєкту" hidden>${filePickHtml('up-project', XL, true)}<div class="field-hint">По файлу на посаду. <span id="up-project-last-updated"></span></div></div>`)}`, 'Перевірити файли')}
+          ${section('up-aepsec', 'AEP', 'Графік тренінгів, чемпіони й резервісти', state.aepLastUpdated, `
+            ${field('Графік тренінгів', filePickHtml('up-aep', '.xls,.xlsx,.ods'), 'Файл «Графік тренінгів Apple» повністю. Квартали визначаються за датами сесій.')}
+            ${field('Чемпіони й резервісти', filePickHtml('up-aep-roster', XL), 'Файл «Apple Excellence Program». Замінює весь попередній список.')}`, 'Перевірити файли')}
+          ${section('up-reserve', 'Кадровий резерв', `Учасники Leader Hub, історія працівників`, latest(up.lh_participants, up.employee_history, up.company_history, up.kc_lh_participants), `
+            ${dates([['Учасники Leader Hub', up.lh_participants, 'замінює лише потоки з файлу'], ...(kc ? [['Учасники Leader Hub КЦ', up.kc_lh_participants, 'замінює лише роки з файлу']] : []), ['Історія працівника', up.employee_history, 'роздріб, замінює повністю'], ['Історія працівника (компанія)', up.company_history, 'замінює повністю']])}
+            ${field('Файли', filePickHtml('up-reserve', XL, true), 'Можна обрати кілька одразу, тип файлу визначається сам.')}`, 'Завантажити')}
+          ${section('up-team', 'Дані відділу навчання', `Skills HUB, відгуки Leader Hub${kc ? ', Leader Hub КЦ 2024–2025' : ''}`, up.lh_feedback, `
+            ${field('Файл data.json', filePickHtml('up-team', '.json,application/json'), 'Замінює лише потоки, які є у файлі.')}`, 'Завантажити')}
+          ${kc ? section('up-kcs', 'COMFY START КЦ', 'Групи навчання, стажери, CSAT, BI', up.kc_start_import, `
+            ${field('Файл дашборду відділу навчання КЦ', filePickHtml('up-kcs', '.html,.htm,text/html'), 'HTML-файл цілком. Стажери з Feed оновлюються самі.')}`, 'Завантажити') : ''}
+          ${kc ? section('up-kcm', 'Навчання керівників КЦ', 'Теми, матеріали, тести, воркшопи', up.kc_managers, `
+            ${field('Файл kc-managers.html', filePickHtml('up-kcm', '.html,text/html'), 'Замінює лише роки, які є у файлі.')}`, 'Завантажити') : ''}
         </div>
-        <div class="field-group">
-          <label>Загальний звіт (усі посади)</label>
-          <input type="file" id="up-overall" accept=".xls,.xlsx">
-          ${lastUpdatedHintHtml('overall', 'overall')}
-        </div>
-        <div class="field-group">
-          <label>Атестаційні звіти (до ${ATTESTATION_STREAMS.length} файлів — ${ATTESTATION_STREAMS.join(', ')})</label>
-          <input type="file" id="up-attestation" accept=".xls,.xlsx" multiple>
-          <div class="field-hint">Посада визначається автоматично з вмісту файлу — вказувати вручну не потрібно.</div>
-          <div class="field-hint">${ATTESTATION_STREAMS.map((p) => `${escapeHtml(p)}: ${lastUpdatedFor('attestation', p) || 'немає даних'}`).join(' · ')}</div>
-        </div>
-        <div class="field-group">
-          <label>Проєкт</label>
-          <select id="up-project-select">
-            <option value="">— Оберіть проєкт —</option>
-            ${state.projects.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('')}
-            <option value="__aep__">AEP (Apple Excellence Program)</option>
-            <option value="__new__">+ Новий проєкт…</option>
-          </select>
-          <div class="field-hint" id="up-project-last-updated"></div>
-          <input type="text" id="up-project-name-new" placeholder="Назва нового проєкту" style="margin-top:8px; display:none;">
-
-          <div id="up-project-files" style="margin-top:8px;">
-            <input type="file" id="up-project" accept=".xls,.xlsx" multiple>
-            <div class="field-hint">Файли курсу — по одному на групу/посаду, група визначається автоматично з колонки «Посада».</div>
-          </div>
-
-          <div id="up-aep-files" style="margin-top:8px; display:none;">
-            <label>Графік тренінгів</label>
-            <input type="file" id="up-aep" accept=".xls,.xlsx,.ods">
-            <div class="field-hint">Увесь файл «Графік тренінгів Apple» (вкладки Training_Planning + Apple_Certified_-_Attendance) — період і квартали визначаються автоматично з дат сесій, окремо оновлюється кожен квартал, знайдений у файлі.</div>
-            <label style="margin-top:8px; display:block;">Ростер чемпіонів і резервістів</label>
-            <input type="file" id="up-aep-roster" accept=".xls,.xlsx">
-            <div class="field-hint">Файл «Apple Excellence Program» (вкладка «Резервісти та чемпіони») — поточний список, повністю замінює попередній при кожному завантаженні.</div>
-          </div>
-
-          <div class="field-hint" style="margin-top:8px;">Обери проєкт зі списку (щоб не створити дублікат через одрук), AEP, або «+ Новий проєкт», якщо його ще немає.</div>
-        </div>
-
-        <div class="field-group">
-          <label>Кадровий резерв (Leader Hub)</label>
-          <input type="file" id="up-reserve" accept=".xls,.xlsx" multiple>
-          <div class="field-hint">Файл учасників Leader Hub (аркуші «Учасники» і, за бажанням, «Магазини»), таблиця Leader Hub 3.0 (Відбір, КТ 1–3, Фінальний статус), «Історія працівника» з BI «Аналітика. Роздріб» та/або «Історія працівника (компанія)» — уся компанія з офісом і регіонами (Tabn, Департамент, Підрозділ, DateFrom). Тип файлу визначається автоматично. Учасники замінюють лише ті потоки, що є у файлі; історія замінюється повністю.</div>
-          <button type="button" class="btn btn-secondary btn-sm" id="up-reserve-go" style="margin-top:6px;">Завантажити для кадрового резерву</button>
-          <div class="field-hint" id="up-reserve-status"></div>
-        </div>
-
         <div id="upload-preview"></div>
         <div id="upload-error" class="error-text"></div>
-
-        <div class="modal-actions">
-          <button class="btn btn-secondary" id="up-cancel">Скасувати</button>
-          <button class="btn btn-primary" id="up-parse">Перевірити файли</button>
-        </div>
+        <div class="modal-actions" id="up-actions" hidden></div>
       </div>
     </div>
   `;
   document.getElementById('upload-close').onclick = closeModal;
-  document.getElementById('up-cancel').onclick = closeModal;
   document.getElementById('upload-backdrop').addEventListener('click', (e) => {
     if (e.target.id === 'upload-backdrop') closeModal();
   });
+  // browsers without exclusive <details name>
+  root.querySelectorAll('.up-sec').forEach((d) => d.addEventListener('toggle', () => {
+    if (!d.open) return;
+    root.querySelectorAll('.up-sec[open]').forEach((o) => { if (o !== d) o.open = false; });
+  }));
+  root.querySelectorAll('.file-pick input').forEach((inp) => inp.addEventListener('change', () => {
+    const n = inp.parentElement.querySelector('.file-pick-name'), names = [...inp.files].map((f) => f.name);
+    n.textContent = names.join(', ') || n.dataset.empty;
+    n.title = names.join('\n');
+    n.classList.toggle('chosen', !!names.length);
+  }));
   document.getElementById('up-project-select').addEventListener('change', (e) => {
     const v = e.target.value;
-    document.getElementById('up-project-name-new').style.display = v === '__new__' ? '' : 'none';
-    document.getElementById('up-aep-files').style.display = v === '__aep__' ? '' : 'none';
-    document.getElementById('up-project-files').style.display = v === '__aep__' ? 'none' : '';
+    document.getElementById('up-project-files').hidden = !v;
+    document.getElementById('up-project-name-new').hidden = v !== '__new__';
     updateProjectLastUpdatedHint(v);
   });
-  document.getElementById('up-parse').onclick = handleParseFiles;
+  document.getElementById('up-lms-go').onclick = () => handleParseFiles('lms');
+  document.getElementById('up-aepsec-go').onclick = () => handleParseFiles('aep');
   document.getElementById('up-reserve-go').onclick = handleReserveUpload;
+  // a file with its own button: no period, no preview
+  const single = (id, name, load) => {
+    const btn = document.getElementById(`${id}-go`), status = document.getElementById(`${id}-status`);
+    if (btn) btn.onclick = async () => {
+      const file = document.getElementById(id).files[0];
+      if (!file) { status.textContent = `Оберіть файл ${name}`; return; }
+      btn.disabled = true; status.textContent = 'Завантаження…';
+      try { await load(file); } catch (err) { status.textContent = err.message; btn.disabled = false; return; }
+      closeModal();
+      await loadStreams();
+      await refreshAll();
+    };
+  };
+  single('up-team', 'data.json', importTeamJson);
+  single('up-kcs', 'дашборду відділу навчання КЦ', async (file) => { showToast((await window.kcStartUpload(file)).text); });
+  single('up-kcm', 'kc-managers.html', async (file) => {
+    const r = await api('/api/upload-kc-managers', { method: 'POST', body: JSON.stringify(await parseKcManagersFile(file)) });
+    state.kcManagers = null;
+    showToast(`Завантажено: керівників ${r.people}, результатів ${r.rows}`);
+  });
 }
 
 /* ---- Кадровий резерв uploads: participants file / BI employee history ---- */
@@ -2468,6 +3214,47 @@ function findLh3Sheet(wb) {
   return null;
 }
 
+// «Leader Hub КЦ» file: the application form (Google Forms) with the selection /
+// training columns added — a header row with «…ПІБ…» and «Табельний». Columns
+// are found by name, not position (the file is being reworked). The stream
+// year: a «Потік» / «Рік» column, else 20xx in the sheet name, else the year of
+// «Позначка часу».
+function findKcLhSheet(wb) {
+  const norm = (c) => String(c ?? '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/[:*]+$/, '').trim();
+  for (const name of wb.SheetNames) {
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: '' });
+    const hi = rows.slice(0, 10).findIndex((r) => r && r.some((c) => norm(c).includes('піб')) && r.some((c) => norm(c).startsWith('табельн')));
+    if (hi < 0) continue;
+    const head = rows[hi].map(norm);
+    const find = (test) => head.findIndex(test);
+    const c = {
+      name: find((h) => h.includes('піб')), tab: find((h) => h.startsWith('табельн')),
+      direction: find((h) => h.includes('напрям')), position: find((h) => h.includes('посад')),
+      manager: find((h) => h.startsWith('керівник')),
+      category: find((h) => h === 'категорія факт') >= 0 ? find((h) => h === 'категорія факт') : find((h) => h.includes('категорія')),
+      quality: find((h) => h.includes('контроль якості')), selection: find((h) => h === 'статус' || h === 'статус відбору' || h === 'відбір'),
+      status: find((h) => h.startsWith('статус навчання') || h === 'статус у програмі'),
+      comment: find((h) => h === 'коментар'), comment2: find((h) => h === 'коментар 2' || h === 'причина'),
+      practical: find((h) => h.startsWith('практичн')), applied: find((h) => h.startsWith('позначка часу')),
+      year: find((h) => h === 'потік' || h === 'рік'),
+    };
+    const cell = (r, i) => (i >= 0 && r[i] !== undefined && r[i] !== null ? r[i] : '');
+    const sheetYear = (name.match(/20\d\d/) || [])[0];
+    const participants = rows.slice(hi + 1).filter((r) => r && String(cell(r, c.name)).trim()).map((r) => {
+      const applied = excelIsoDate(cell(r, c.applied)) || '';
+      const yRaw = String(cell(r, c.year) || '').match(/20\d\d/);
+      return {
+        year: yRaw ? yRaw[0] : sheetYear || applied.slice(0, 4) || '', name: String(cell(r, c.name)).trim(),
+        tab: String(cell(r, c.tab)), direction: cell(r, c.direction), position: cell(r, c.position), manager: cell(r, c.manager),
+        category: String(cell(r, c.category)), quality: cell(r, c.quality), selection: cell(r, c.selection), status: cell(r, c.status),
+        comment: cell(r, c.comment), comment2: cell(r, c.comment2), practical: cell(r, c.practical), appliedAt: applied,
+      };
+    });
+    return { participants };
+  }
+  return null;
+}
+
 // split rows into request bodies under the proxy's size limit (413 otherwise):
 // by bytes, not by a fixed number of rows — company rows are much longer
 function sizeChunks(rows, maxBytes = 500000) {
@@ -2498,7 +3285,12 @@ async function handleReserveUpload() {
       const partSheet = wb.Sheets['Учасники'] || wb.Sheets[wb.SheetNames[0]];
       const parts = sheetRowsByHeader(partSheet, ['Програма', 'Потік', 'ПІБ', 'Статус']);
       const lh3 = history || parts || company ? null : findLh3Sheet(wb);
-      if (company) {
+      const kcLh = history || parts || company || lh3 ? null : findKcLhSheet(wb);
+      if (kcLh) {
+        if (!kcLh.participants.length) throw new Error(`«${file.name}»: у файлі Leader Hub КЦ немає учасників.`);
+        const resp = await api('/api/upload-kc-lh', { method: 'POST', body: JSON.stringify({ participants: kcLh.participants }) });
+        showToast(`Leader Hub КЦ · ${resp.years.join(', ')}: завантажено ${resp.participants} учасників.`);
+      } else if (company) {
         const i = company.idx;
         const rows = company.rows.filter((r) => r[i('Tabn')] !== undefined && r[i('Tabn')] !== '' && r[i('ПІБ')]).map((r) => [
           String(r[i('Tabn')]).trim(), r[i('ПІБ')], r[i('Посада')], r[i('Департамент')], r[i('Підрозділ')], r[i('Статус')],
@@ -2546,9 +3338,10 @@ async function handleReserveUpload() {
         throw new Error(`«${file.name}»: не схожий ні на файл учасників Leader Hub, ні на «Історію працівника».`);
       }
     }
-    statusEl.textContent = 'Готово.';
     if (state.reserve) state.reserve.data = null;
-    if (state.tab === 'reserve') await refreshAll();
+    closeModal();
+    await loadStreams();
+    await refreshAll();
   } catch (e) {
     statusEl.textContent = e.message;
   } finally {
@@ -2561,22 +3354,15 @@ function updateProjectLastUpdatedHint(value) {
   if (!hintEl) return;
   if (!value || value === '__new__') {
     hintEl.textContent = '';
-  } else if (value === '__aep__') {
-    const d = fmtUploadedAt(state.aepLastUpdated);
-    hintEl.textContent = d ? `Востаннє оновлено: ${d}` : 'Ще не завантажувалось';
   } else {
     const d = lastUpdatedFor('project', value);
     hintEl.textContent = d ? `Востаннє оновлено: ${d}` : 'Ще не завантажувалось';
   }
 }
 
-function isAepSelected() {
-  return document.getElementById('up-project-select')?.value === '__aep__';
-}
-
 function selectedProjectName() {
   const select = document.getElementById('up-project-select');
-  if (!select || select.value === '__aep__') return '';
+  if (!select) return '';
   return select.value === '__new__'
     ? document.getElementById('up-project-name-new').value.trim()
     : select.value;
@@ -2586,20 +3372,22 @@ function closeModal() {
   document.getElementById('modal-root').innerHTML = '';
 }
 
-async function handleParseFiles() {
-  const errorEl = document.getElementById('upload-error');
+// kind: only the files of the section whose button was pressed ('lms' | 'aep')
+async function handleParseFiles(kind) {
+  const lms = kind === 'lms';
+  const errorEl = document.getElementById(lms ? 'up-lms-status' : 'up-aepsec-status');
   errorEl.textContent = '';
   const upQuarter = document.getElementById('up-quarter').value;
   const upYear = document.getElementById('up-year').value.trim();
   const label = upQuarter && upYear ? `${upQuarter} квартал ${upYear}` : '';
-  const overallFile = document.getElementById('up-overall').files[0];
-  const attFiles = Array.from(document.getElementById('up-attestation').files || []);
+  const overallFile = lms ? document.getElementById('up-overall').files[0] : null;
+  const attFiles = lms ? Array.from(document.getElementById('up-attestation').files || []) : [];
   const projectName = selectedProjectName();
-  const projectFiles = Array.from(document.getElementById('up-project').files || []);
-  const aepFile = document.getElementById('up-aep').files[0];
-  const aepRosterFileEarly = document.getElementById('up-aep-roster')?.files[0];
+  const projectFiles = lms && document.getElementById('up-project-select').value ? Array.from(document.getElementById('up-project').files || []) : [];
+  const aepFile = lms ? null : document.getElementById('up-aep').files[0];
+  const aepRosterFile = lms ? null : document.getElementById('up-aep-roster').files[0];
 
-  if (!overallFile && !attFiles.length && !projectFiles.length && !aepFile && !aepRosterFileEarly) { errorEl.textContent = 'Оберіть хоча б один файл.'; return; }
+  if (!overallFile && !attFiles.length && !projectFiles.length && !aepFile && !aepRosterFile) { errorEl.textContent = 'Оберіть хоча б один файл.'; return; }
   if ((overallFile || attFiles.length || projectFiles.length) && !label) { errorEl.textContent = 'Вкажіть період.'; return; }
   if (projectFiles.length && !projectName) { errorEl.textContent = 'Вкажіть назву проєкту.'; return; }
 
@@ -2640,7 +3428,6 @@ async function handleParseFiles() {
         .sort((a, b) => a.key.localeCompare(b.key));
       pending.push({ kind: 'aep', fileName: aepFile.name, rows, attendance, quarterSummaries });
     }
-    const aepRosterFile = document.getElementById('up-aep-roster')?.files[0];
     if (aepRosterFile) {
       const rosterRows = await readAepRosterWorkbookRows(aepRosterFile);
       pending.push({ kind: 'aep-roster', fileName: aepRosterFile.name, rosterRows });
@@ -2650,7 +3437,7 @@ async function handleParseFiles() {
     return;
   }
 
-  state._pendingUpload = { label, pending };
+  state._pendingUpload = { label: lms ? label : '', pending };
   renderUploadPreview();
 }
 
@@ -2747,12 +3534,23 @@ function renderUploadPreview() {
     aepSelect.addEventListener('change', updateCutoffSummary);
     updateCutoffSummary();
   }
-  const actions = document.querySelector('#upload-backdrop .modal-actions');
+  // the check is a step of its own: the sections come back with «Назад»
+  document.getElementById('up-sections').hidden = true;
+  const sub = document.getElementById('up-sub'), subText = sub.textContent;
+  sub.textContent = 'Перевірте, чи все розпізнано правильно, і збережіть.';
+  const actions = document.getElementById('up-actions');
+  actions.hidden = false;
   actions.innerHTML = `
-    <button class="btn btn-secondary" id="up-cancel2">Скасувати</button>
+    <button class="btn btn-secondary" id="up-back">Назад</button>
     <button class="btn btn-primary" id="up-save" ${hasSavable ? '' : 'disabled'}>Зберегти</button>
   `;
-  document.getElementById('up-cancel2').onclick = closeModal;
+  document.getElementById('up-back').onclick = () => {
+    document.getElementById('upload-preview').innerHTML = '';
+    document.getElementById('upload-error').textContent = '';
+    actions.hidden = true;
+    sub.textContent = subText;
+    document.getElementById('up-sections').hidden = false;
+  };
   document.getElementById('up-save').onclick = handleSaveUpload;
 }
 
@@ -2854,11 +3652,12 @@ function openFeedSyncModal() {
           </div>
           <div class="field-group">
             <label>Що оновити</label>
-            <label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="feed-r-attestation" checked> Атестація (директори, товарознавці, комірники, касири, СМ)</label>
+            ${isKcTeam() ? '' : `<label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="feed-r-attestation" checked> Атестація (директори, товарознавці, комірники, касири, СМ)</label>
             <label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="feed-r-sellers" checked> Атестація продавців («Звіт з АТТ»)</label>
             <label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="feed-r-overall" checked> Все навчання</label>
-            <label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="feed-r-trainees"> Стажери («Премія за наставництво», 3 місяці кварталу)</label>
-            <div class="field-hint">«Все навчання» й продавців Feed віддає лише за поточний або попередній квартал. Все навчання: ${lastUpdatedFor('overall', 'overall') || 'немає даних'}.</div>
+            <label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="feed-r-trainees"> Стажери («Премія за наставництво», 3 місяці кварталу)</label>`}
+            ${state.sessionData && state.sessionData.kcAccess ? `<label style="display:flex; gap:8px; align-items:center; font-weight:normal;"><input type="checkbox" id="feed-r-kc" checked> КЦ: Все навчання й атестація контакт-центру</label>` : ''}
+            <div class="field-hint">${isKcTeam() ? 'Звіти КЦ Feed віддає лише за поточний або попередній квартал.' : `«Все навчання» й продавців Feed віддає лише за поточний або попередній квартал. Все навчання: ${lastUpdatedFor('overall', 'overall') || 'немає даних'}.`}</div>
           </div>
           <div class="field-group">
             <label>Період</label>
@@ -2956,10 +3755,11 @@ async function handleFeedSync() {
   if (!login || !passwordEl.value) { errorEl.textContent = 'Вкажіть логін і пароль Feed.'; return; }
   if (!/^\d{4}$/.test(year)) { errorEl.textContent = 'Вкажіть рік.'; return; }
   const reports = [
-    document.getElementById('feed-r-attestation').checked && 'attestation',
-    document.getElementById('feed-r-sellers').checked && 'sellers',
-    document.getElementById('feed-r-overall').checked && 'overall',
-    document.getElementById('feed-r-trainees').checked && 'trainees',
+    document.getElementById('feed-r-attestation')?.checked && 'attestation',
+    document.getElementById('feed-r-sellers')?.checked && 'sellers',
+    document.getElementById('feed-r-overall')?.checked && 'overall',
+    document.getElementById('feed-r-trainees')?.checked && 'trainees',
+    document.getElementById('feed-r-kc') && document.getElementById('feed-r-kc').checked && 'kc',
   ].filter(Boolean);
   if (!reports.length) { errorEl.textContent = 'Оберіть, які звіти оновити.'; return; }
 
@@ -2987,8 +3787,8 @@ async function handleFeedSync() {
 // Internship success from Feed's "Премія за наставництво" (see /api/trainees
 // and feed_sync.trainee_success): sellers — met both sales-per-hour norms in
 // their main shop; back-office — Feed's verdict on that position's criteria.
-// Trainees dismissed during the internship, and ones still mid-internship,
-// are shown but kept out of the success rate.
+// Trainees dismissed during the internship count as not successful (agreed
+// 2026-12-22); ones still mid-internship are shown but kept out of the rate.
 const TRAINEE_MONTHS = ['Січ', 'Лют', 'Бер', 'Кві', 'Тра', 'Чер', 'Лип', 'Сер', 'Вер', 'Жов', 'Лис', 'Гру'];
 const TRAINEE_STATUS = {
   success: { label: 'Успішно', cls: 'success' },
@@ -3014,6 +3814,7 @@ function traineePeriodOptions(rows) {
 function traineeInPeriod(r, period) {
   const [y, p] = period.split('-');
   if (r.year !== Number(y)) return false;
+  if (p === 'Y') return true; // «Увесь рік»
   const n = Number(p.slice(1));
   if (p[0] === 'Q') return Math.ceil(r.month / 3) === n;
   return r.month === n;
@@ -3025,15 +3826,32 @@ function defaultTraineePeriod(rows) {
   const now = new Date();
   const curKey = now.getFullYear() * 10 + Math.ceil((now.getMonth() + 1) / 3);
   const quarters = [...new Set(rows.map((r) => r.year * 10 + Math.ceil(r.month / 3)))].sort((a, b) => b - a);
-  const done = quarters.find((q) => q < curKey) ?? quarters[0];
+  const done = quarters.find((q) => q <= curKey) ?? quarters[0]; // the current quarter (agreed 2026-12-23)
   return done ? `${Math.floor(done / 10)}-Q${done % 10}` : '';
 }
 
 function traineeRate(rows) {
-  const judged = rows.filter((r) => r.status === 'success' || r.status === 'fail');
+  // dismissed during the internship = not successful (agreed 2026-12-22)
+  const judged = rows.filter((r) => ['success', 'fail', 'dismissed'].includes(r.status));
   const ok = judged.filter((r) => r.status === 'success').length;
   return { ok, judged: judged.length, pct: judged.length ? (ok * 100) / judged.length : null };
 }
+
+// COMFY START: the tab's and «Огляд»'s headline numbers for a set of trainees
+const traineeDays = (a, b) => Math.round((new Date(b) - new Date(a)) / 86400000);
+const meanOf = (xs) => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null);
+function traineeStats(L) {
+  const tests = L.map((r) => r.examMark).filter((v) => v != null && v > 0);
+  const prog = L.map((r) => r.progress).filter((v) => v != null);
+  const sales = L.filter((r) => r.type === 'prod' && r.salesStart && r.dateStart).map((r) => traineeDays(r.dateStart, r.salesStart)).filter((d) => d >= 0);
+  const gone = L.filter((r) => r.status === 'dismissed').length;
+  return {
+    n: L.length, all: traineeRate(L), prod: traineeRate(L.filter((r) => r.type === 'prod')), back: traineeRate(L.filter((r) => r.type !== 'prod')),
+    pending: L.filter((r) => r.status === 'pending').length, done: L.filter((r) => r.status === 'success' || r.status === 'fail').length, gone, goneR: L.length ? (gone * 100) / L.length : null,
+    test: meanOf(tests), tests: tests.length, prog: meanOf(prog), progN: prog.length, sales: meanOf(sales), salesN: sales.length,
+  };
+}
+const fmtDays = (v) => (v == null ? '—' : `${Math.round(v)} дн.`);
 
 function traineeRateCell(rate) {
   return rate.judged ? `${badgeHtml(rate.pct)} <span class="muted">${rate.ok} з ${rate.judged}</span>` : '<span class="muted">—</span>';
@@ -3042,9 +3860,22 @@ function traineeRateCell(rate) {
 async function renderTraineesView() {
   const area = document.getElementById('content-area');
   const tr = state.trainees || (state.trainees = { period: '', region: '', store: '', position: '', status: '', search: '' });
-  if (!tr.data) {
+  if (!tr.data || !tr.now) {
     area.innerHTML = '<div class="card"><span class="spinner"></span> Завантаження…</div>';
-    tr.data = await api('/api/trainees');
+    const [data, now] = await Promise.all([tr.data || api('/api/trainees'), api('/api/trainees-now')]);
+    tr.data = data; tr.now = now;
+    if (state.tab !== 'trainees' || isKc()) return; // the user moved on
+  }
+  // «Стажуються зараз» (static/js/trainees-now.js) | results of finished internships
+  const hasNow = tr.now.rows.length > 0, view = hasNow ? tr.view || 'now' : 'results';
+  const viewSwitch = hasNow ? `<div class="position-switch" id="tr-view">${[['now', '🌱 Стажуються зараз'], ['results', '📊 Результати стажування']]
+    .map(([k, l]) => `<button type="button" class="position-chip ${k === view ? 'active' : ''}" data-view="${k}">${l}</button>`).join('')}</div>` : '';
+  const wireView = () => area.querySelectorAll('[data-view]').forEach((b) => { b.onclick = () => { tr.view = b.dataset.view; renderTraineesView(); }; });
+  if (view === 'now') {
+    area.innerHTML = `${viewSwitch}<div id="tr-now"></div>`;
+    renderTraineesNow(document.getElementById('tr-now'), tr.now);
+    wireView();
+    return;
   }
   // "nodata" (internship over, 0 hours worked in the evaluation period —
   // nothing to judge) is left out of the view entirely
@@ -3057,9 +3888,14 @@ async function renderTraineesView() {
       </div>`;
     return;
   }
-  const periods = traineePeriodOptions(rows);
+  const years = [...new Set(rows.map((r) => String(r.year)))].sort().reverse();
+  const periods = traineePeriodOptions(rows).concat(years.map((y) => ({ value: `${y}-Y`, label: 'Увесь рік' })));
   if (!tr.period || !periods.some((p) => p.value === tr.period)) tr.period = defaultTraineePeriod(rows);
+  const year = tr.period.split('-')[0];
+  const yearPeriods = [{ value: `${year}-Y`, label: 'Увесь рік' }, ...periods.filter((p) => p.value.startsWith(`${year}-`) && p.value !== `${year}-Y`)
+    .map((p) => ({ value: p.value, label: p.label.replace(` ${year}`, '') }))];
   const inPeriod = rows.filter((r) => traineeInPeriod(r, tr.period));
+  if (tr.region && !inPeriod.some((r) => r.region === tr.region)) tr.region = ''; // nobody there in this period
   const regions = [...new Set(inPeriod.map((r) => r.region).filter(Boolean))].sort();
   const stores = [...new Set(inPeriod.filter((r) => !tr.region || r.region === tr.region).map((r) => r.store).filter(Boolean))].sort();
   const sel = (id, label, options, value, allLabel) => `
@@ -3072,28 +3908,59 @@ async function renderTraineesView() {
     ...['kass', 'klad', 'sm', 'tv'].map((t) => ({ value: t, label: { kass: 'Касир', klad: 'Комірник', sm: 'Сервіс менеджер', tv: 'Товарознавець' }[t] })),
   ];
 
-  area.innerHTML = `
+  const matchPosition = (r) => !tr.position || (tr.position === 'back' ? r.type !== 'prod' : r.type === tr.position);
+  const matchPlace = (r) => (!tr.region || r.region === tr.region) && (!tr.store || r.store === tr.store);
+  const scoped = inPeriod.filter((r) => matchPlace(r) && matchPosition(r));
+  const st = traineeStats(scoped), ok = st.all.ok, fail = st.done - ok;
+  // the same filters a period earlier: quarter -> quarter, month -> month, year -> year
+  const prevPeriod = (() => {
+    const [y, p] = tr.period.split('-'), n = Number(p.slice(1));
+    if (p === 'Y') return `${y - 1}-Y`;
+    return n > 1 ? `${y}-${p[0]}${n - 1}` : `${y - 1}-${p[0]}${p[0] === 'Q' ? 4 : 12}`;
+  })();
+  const prev = traineeStats(rows.filter((r) => traineeInPeriod(r, prevPeriod) && matchPlace(r) && matchPosition(r))).all;
+  const delta = st.all.pct != null && prev.pct != null ? st.all.pct - prev.pct : null;
+  const periodName = (v) => { const [y, p] = v.split('-'), n = Number(p.slice(1)); return p === 'Y' ? `${y} рік` : p[0] === 'Q' ? `${n} квартал ${y}` : `${TRAINEE_MONTHS[n - 1]} ${y}`; };
+  const facts = [
+    ['Продавці', fmtPct(st.prod.pct)], ['Бек-посади', fmtPct(st.back.pct)], ['Підсумковий тест ППС', st.tests ? `${fmtPct(st.test)} (${fmtNum(st.tests)} тестів)` : '—'],
+    ['Прогрес ППС', fmtPct(st.prog)], ['Старт продажів', st.sales == null ? '—' : `на ${Math.round(st.sales)}-й день`],
+  ];
+  const bar = (n, c) => `<div class="cell"><div class="bar" style="width:${st.n ? (n / st.n) * 80 : 0}%;background:${c}"></div><b>${fmtNum(n)}</b></div>`;
+  tr.by = tr.by || 'region';
+
+  area.innerHTML = `${viewSwitch}
     <div class="last-updated-note">Дані з Feed «Премія за наставництво»${tr.data.syncedAt ? `, оновлено: ${fmtUploadedAt(tr.data.syncedAt)}` : ''}</div>
     <div class="filters">
-      ${sel('tr-period', 'Період (планове завершення)', periods, tr.period, null)}
+      ${sel('tr-year', 'Рік', years.map((y) => ({ value: y, label: y })), year, null)}
+      ${sel('tr-period', 'Період (планове завершення)', yearPeriods, tr.period, null)}
       ${sel('tr-region', 'Регіон', regions.map((r) => ({ value: r, label: r })), tr.region, 'Усі регіони')}
       ${sel('tr-store', 'Магазин', stores.map((r) => ({ value: r, label: r })), tr.store, 'Усі магазини')}
       ${sel('tr-position', 'Посада', positionOptions, tr.position, 'Усі посади')}
-      <button class="btn btn-secondary btn-sm filter-reset" id="tr-reset">Скинути фільтри</button>
+      <button class="btn btn-secondary btn-sm filter-reset" id="tr-reset">Скинути</button>
     </div>
-    <div class="table-note" style="margin:-4px 0 12px;">Продавець успішний, якщо в основному магазині виконав обидві норми: товарообіг/год і асс + сервіси/год (норма 2-ї кат. −20%). Бек-посади — за критеріями посади у Feed (іспит, CSI, помилки, швидкість збору…). Звільнені під час стажування й ті, хто ще стажується, в успішність не входять; стажери без жодної години роботи за період оцінки не показуються.</div>
-    <div class="kpi-grid" id="tr-kpis"></div>
-    <div class="grid-2">
-      <div class="card"><h3>Успішність по місяцях</h3><div class="chart-wrap"><canvas id="chart-trainees-months" height="220"></canvas></div></div>
-      <div class="card"><h3>За посадами</h3><div class="table-scroll"><table class="data-table" id="tr-positions"></table></div></div>
+    <div class="card st-head" id="tr-head">
+      ${st.n ? `<p class="muted st-sub" style="margin:0 0 4px">${hintTitle('Успішність стажування', ['<b>Продавець успішний</b>, якщо в основному магазині виконав обидві норми: товарообіг/год і асс + сервіси/год (норма 2-ї кат. −20%).', '<b>Бек-посади</b> – за критеріями посади у Feed (іспит, помилки, CSI тощо).', 'Звільнені під час стажування – як неуспішні. Хто ще стажується, не враховується.', 'Тут лише стажери з наставником: інших Feed у цей звіт не передає.'])} · ${periodName(tr.period)}</p>
+      <div class="st-big"><b class="accent-text-${accentOf(st.all.pct)}">${fmtPct(st.all.pct)}</b><span>${st.all.judged ? `${fmtNum(ok)} з ${fmtNum(st.all.judged)} стажерів успішні` : 'ще ніхто не завершив'}${delta == null ? '' : ` · <span class="${delta >= 0 ? 'delta-up' : 'delta-down'}">${delta >= 0 ? '▲' : '▼'} ${num1(Math.abs(delta))} п.</span> до ${periodName(prevPeriod)}`}</span></div>
+      <div class="st-facts">${facts.map(([l, v]) => `<span>${l}: <b>${v}</b></span>`).join('')}</div>` : '<p class="muted">Немає стажерів для обраних фільтрів</p>'}
     </div>
     <div class="grid-2">
-      <div class="card"><h3>За регіонами</h3><div class="table-scroll"><table class="data-table" id="tr-regions"></table></div></div>
-      <div class="card"><h3>Магазини (від найгіршої успішності)</h3><div class="table-scroll"><table class="data-table" id="tr-stores"></table></div></div>
+      <div class="card"><h3>🧭 Де втрачаємо стажерів</h3>${st.n ? `<div class="st-funnel" id="tr-funnel">
+        <span>У програмі</span>${bar(st.n, '#dadada')}
+        <span class="loss">звільнились під час стажування: ${fmtNum(st.gone)} (${fmtPct(st.goneR)})${st.pending ? ` · ще стажуються: ${fmtNum(st.pending)}` : ''}</span>
+        <span>Завершили</span>${bar(st.done, '#5f6666')}
+        <span class="loss">не виконали норму: ${fmtNum(fail)}${st.done ? ` (${fmtPct((fail * 100) / st.done)} тих, хто завершив)` : ''}</span>
+        <span>Успішні</span>${bar(ok, STATUS_COLORS.good)}
+      </div>` : '<p class="muted">Немає даних</p>'}</div>
+      <div class="card"><h3>📈 По місяцях ${year}</h3><div class="chart-wrap"><canvas id="chart-trainees-months" height="220"></canvas></div></div>
+    </div>
+    <div class="card">
+      <div class="table-toolbar"><h3 class="mt-0">📍 Де проблема</h3><div class="position-switch st-by">${[['region', 'Регіони'], ['store', 'Магазини'], ['position', 'Посади'], ['mentor', 'Наставники']].map(([k, l]) => `<button type="button" class="position-chip ${tr.by === k ? 'active' : ''}" data-by="${k}">${l}</button>`).join('')}</div></div>
+      <div class="table-scroll"><table class="data-table" id="tr-places"></table></div><div id="tr-places-pages"></div>
+      <div class="table-note" id="tr-places-note"></div>
     </div>
     <div class="card">
       <div class="table-toolbar">
-        <h3 class="mt-0">Стажери</h3>
+        <h3 class="mt-0">🌱 Стажери</h3>
         <div class="filters-inline" style="margin:0;">
           <div class="filter-field"><label for="tr-status">Результат</label><select id="tr-status">
             <option value="">Усі результати</option>
@@ -3103,54 +3970,44 @@ async function renderTraineesView() {
         </div>
       </div>
       <div class="table-scroll"><table class="data-table" id="tr-list"></table></div>
-      <div class="table-note" id="tr-list-note"></div>
+      <div id="tr-list-pages"></div>
     </div>
   `;
+  wireView();
 
-  const rerender = async () => { await renderTraineesView(); };
+  const rerender = async () => {
+    ['tr-places', 'tr-list'].forEach(resetPageState); // other filters — from the first page
+    const y = window.scrollY;
+    await renderTraineesView();
+    window.scrollTo(0, y); // a click in a table keeps its place on the screen
+  };
+  document.getElementById('tr-year').onchange = (e) => {
+    const y = e.target.value;
+    tr.period = tr.period.endsWith('-Y') ? `${y}-Y` : defaultTraineePeriod(rows.filter((r) => String(r.year) === y));
+    tr.store = ''; rerender();
+  };
   document.getElementById('tr-period').onchange = (e) => { tr.period = e.target.value; tr.store = ''; rerender(); };
   document.getElementById('tr-region').onchange = (e) => { tr.region = e.target.value; tr.store = ''; rerender(); };
   document.getElementById('tr-store').onchange = (e) => { tr.store = e.target.value; rerender(); };
   document.getElementById('tr-position').onchange = (e) => { tr.position = e.target.value; rerender(); };
-  document.getElementById('tr-status').onchange = (e) => { tr.status = e.target.value; renderTraineeList(scoped); };
-  document.getElementById('tr-search').addEventListener('input', debounce((e) => { tr.search = e.target.value; renderTraineeList(scoped); }, 250));
+  document.getElementById('tr-status').onchange = (e) => { tr.status = e.target.value; resetPageState('tr-list'); renderTraineeList(scoped); };
+  document.getElementById('tr-search').addEventListener('input', debounce((e) => { tr.search = e.target.value; resetPageState('tr-list'); renderTraineeList(scoped); }, 250));
   document.getElementById('tr-reset').onclick = () => { Object.assign(tr, { region: '', store: '', position: '', status: '', search: '' }); rerender(); };
-
-  const matchPosition = (r) => !tr.position || (tr.position === 'back' ? r.type !== 'prod' : r.type === tr.position);
-  const scoped = inPeriod.filter((r) => (!tr.region || r.region === tr.region) && (!tr.store || r.store === tr.store) && matchPosition(r));
-
-  // KPI tiles
-  const all = traineeRate(scoped);
-  const sellers = traineeRate(scoped.filter((r) => r.type === 'prod'));
-  const back = traineeRate(scoped.filter((r) => r.type !== 'prod'));
-  const tiles = [
-    { label: 'Успішність стажування', value: fmtPct(all.pct), accent: 'green' },
-    { label: 'Продавці', value: fmtPct(sellers.pct), accent: '' },
-    { label: 'Бек-посади', value: fmtPct(back.pct), accent: '' },
-    { label: 'Завершили стажування', value: fmtNum(all.judged), accent: '' },
-    { label: 'Звільнились під час стажування', value: fmtNum(scoped.filter((r) => r.status === 'dismissed').length), accent: 'muted' },
-    { label: 'Ще стажуються', value: fmtNum(scoped.filter((r) => r.status === 'pending').length), accent: 'muted' },
-  ];
-  const kpiGrid = document.getElementById('tr-kpis');
-  kpiGrid.innerHTML = tiles.map((tl) => `
-    <div class="kpi-tile ${tl.accent ? `accent-${tl.accent}` : ''}">
-      <div class="kpi-value">${tl.value}</div>
-      <div class="kpi-label">${escapeHtml(tl.label)}</div>
-    </div>`).join('');
-  // one row, like renderKPIs (narrow screens keep the 2-per-row fallback)
-  kpiGrid.style.gridTemplateColumns = window.matchMedia('(max-width: 860px)').matches ? '' : `repeat(${tiles.length}, 1fr)`;
+  area.querySelectorAll('[data-by]').forEach((b) => { b.onclick = () => { tr.by = b.dataset.by; rerender(); }; });
 
   // by month chart
-  const monthKeys = [...new Set(scoped.map((r) => r.year * 100 + r.month))].sort((a, b) => a - b);
+  const inYear = rows.filter((r) => String(r.year) === String(year) && matchPlace(r) && matchPosition(r)); // the whole year: one month or quarter alone shows no trend
+  const monthKeys = [...new Set(inYear.map((r) => r.year * 100 + r.month))].sort((a, b) => a - b);
   destroyChart('traineesMonths');
-  const rateFor = (key, pred) => traineeRate(scoped.filter((r) => r.year * 100 + r.month === key && pred(r))).pct;
+  const inMonth = (key) => inYear.filter((r) => r.year * 100 + r.month === key);
   state.charts.traineesMonths = new Chart(document.getElementById('chart-trainees-months'), {
     type: 'bar',
     data: {
-      labels: monthKeys.map((k) => `${TRAINEE_MONTHS[(k % 100) - 1]} ${Math.floor(k / 100)}`),
+      labels: monthKeys.map((k) => TRAINEE_MONTHS[(k % 100) - 1]),
       datasets: [
-        { label: 'Продавці', data: monthKeys.map((k) => rateFor(k, (r) => r.type === 'prod')), backgroundColor: STATUS_COLORS.good },
-        { label: 'Бек-посади', data: monthKeys.map((k) => rateFor(k, (r) => r.type !== 'prod')), backgroundColor: '#4a7dfc' },
+        { label: 'Успішність', data: monthKeys.map((k) => traineeRate(inMonth(k)).pct), backgroundColor: STATUS_COLORS.good, maxBarThickness: 64, order: 1 },
+        { type: 'line', label: 'Звільнились під час стажування', data: monthKeys.map((k) => traineeStats(inMonth(k)).goneR),
+          borderColor: STATUS_COLORS.red, backgroundColor: STATUS_COLORS.red, tension: 0.3, pointRadius: 3, order: 0 },
       ],
     },
     options: {
@@ -3158,26 +4015,44 @@ async function renderTraineesView() {
       scales: { y: { min: 0, max: 100, ticks: { callback: (v) => `${v}%` } } },
       plugins: {
         legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } },
-        tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${c.raw === null ? '—' : `${Math.round(c.raw * 10) / 10}%`}` } },
+        tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${fmtPct(c.raw)}` } },
       },
     },
   });
 
-  // group tables
-  const groupTable = (id, keyFn, label, sortWorst) => {
-    const groups = {};
-    scoped.forEach((r) => { const k = keyFn(r); if (k) (groups[k] = groups[k] || []).push(r); });
-    let list = Object.entries(groups).map(([k, rs]) => ({ k, rate: traineeRate(rs), region: rs[0].region }));
-    list = sortWorst
-      ? list.filter((g) => g.rate.judged).sort((a, b) => a.rate.pct - b.rate.pct || b.rate.judged - a.rate.judged)
-      : list.sort((a, b) => b.rate.judged - a.rate.judged);
-    document.getElementById(id).innerHTML = `
-      <thead><tr><th>${label}</th>${id === 'tr-stores' ? '<th>Регіон</th>' : ''}<th>Успішність</th></tr></thead>
-      <tbody>${list.map((g) => `<tr><td>${escapeHtml(g.k)}</td>${id === 'tr-stores' ? `<td>${escapeHtml(g.region)}</td>` : ''}<td>${traineeRateCell(g.rate)}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">Немає даних</td></tr>'}</tbody>`;
+  // one table, four cuts; each ignores its own filter, so the picked row stays among
+  // the others for comparison; a click on a row = that filter, again — clears it
+  const few = 3; // stores and mentors with fewer judged trainees go last: one person is not a trend
+  const small = tr.by === 'store' || tr.by === 'mentor';
+  const src = inPeriod.filter((r) => (tr.by === 'region' || ((!tr.region || r.region === tr.region) && (tr.by === 'store' || !tr.store || r.store === tr.store))) && (tr.by === 'position' || matchPosition(r)));
+  const groups = {};
+  src.forEach((r) => { if (r[tr.by]) (groups[r[tr.by]] = groups[r[tr.by]] || []).push(r); });
+  const picked = { region: tr.region, store: tr.store, mentor: tr.search }[tr.by] || '';
+  const isOn = (g) => (tr.by === 'position' ? !!tr.position && matchPosition(g.first) : !!picked && g.k === picked);
+  const list = Object.entries(groups).map(([k, rs]) => ({ k, first: rs[0], s: traineeStats(rs) }))
+    .sort((a, b) => (small ? (b.s.all.judged >= few) - (a.s.all.judged >= few) : 0) || (a.s.all.pct ?? 101) - (b.s.all.pct ?? 101) || b.s.all.judged - a.s.all.judged || a.k.localeCompare(b.k, 'uk'));
+  const any = list.some(isOn);
+  if (any) getPageState('tr-places').page = Math.floor(list.findIndex(isOn) / PAGE_SIZE); // the page with the picked one
+  document.getElementById('tr-places-note').textContent = `Від найгіршої успішності.${small ? ` Де завершили менше ${few} стажерів – у кінці списку.` : ''}`;
+  const drawPlaces = () => {
+    const shown = pageSlice('tr-places', list), el = document.getElementById('tr-places');
+    el.innerHTML = `
+      <thead><tr><th>${{ region: 'Регіон', store: 'Магазин', position: 'Посада', mentor: 'Наставник' }[tr.by]}</th><th>Стажерів</th><th>Успішність</th><th>Звільнились</th><th>Тест ППС</th><th>Прогрес ППС</th></tr></thead>
+      <tbody>${shown.map((g, i) => { const on = isOn(g); const sub = tr.by === 'store' ? g.first.region : tr.by === 'mentor' ? [g.first.mentorPosition, g.first.store].filter(Boolean).join(' · ') : '';
+        return `<tr class="clickable-row${any ? (on ? ' selected-row' : ' faded-row') : ''}" data-i="${i}"><td>${on ? '▶ ' : ''}${escapeHtml(g.k)}${sub ? `<div class="p-sub">${escapeHtml(sub)}</div>` : ''}</td><td>${fmtNum(g.s.n)}</td><td class="st-rate">${traineeRateCell(g.s.all)}</td><td>${g.s.gone ? `${fmtNum(g.s.gone)} <span class="muted">· ${fmtPct(g.s.goneR)}</span>` : '<span class="muted">—</span>'}</td><td>${fmtPct(g.s.test)}</td><td>${fmtPct(g.s.prog)}</td></tr>`; }).join('') || '<tr><td colspan="6" class="muted">Немає стажерів для обраних фільтрів</td></tr>'}</tbody>`;
+    el.querySelectorAll('tr[data-i]').forEach((row) => { row.onclick = () => {
+      const r = shown[row.dataset.i].first;
+      if (tr.by === 'region') { tr.region = tr.region === r.region ? '' : r.region; tr.store = ''; }
+      else if (tr.by === 'store') tr.store = tr.store === r.store ? '' : r.store;
+      else if (tr.by === 'position') tr.position = tr.position === r.type ? '' : r.type;
+      else tr.search = tr.search === r.mentor ? '' : r.mentor; // the list below: this mentor's trainees
+      rerender();
+    }; });
+    const pages = document.getElementById('tr-places-pages');
+    pages.innerHTML = paginationBarHtml('tr-places', list.length);
+    wirePagination(pages, 'tr-places', drawPlaces);
   };
-  groupTable('tr-positions', (r) => r.position, 'Посада', false);
-  groupTable('tr-regions', (r) => r.region, 'Регіон', true);
-  groupTable('tr-stores', (r) => r.store, 'Магазин', true);
+  drawPlaces();
 
   renderTraineeList(scoped);
 }
@@ -3190,22 +4065,23 @@ function renderTraineeList(scoped) {
     .filter((r) => !tr.status || r.status === tr.status)
     .filter((r) => !q || (r.name || '').toLowerCase().includes(q) || (r.mentor || '').toLowerCase().includes(q))
     .sort((a, b) => order[a.status] - order[b.status] || (a.region || '').localeCompare(b.region || '', 'uk') || (a.name || '').localeCompare(b.name || '', 'uk'));
-  const shown = rows.slice(0, 400);
+  const shown = pageSlice('tr-list', rows);
   document.getElementById('tr-list').innerHTML = `
-    <thead><tr><th>ПІБ</th><th>Посада</th><th>Магазин</th><th>Наставник</th><th>Стажування</th><th>Результат</th><th>Чого не вистачило</th></tr></thead>
+    <thead><tr><th>ПІБ</th><th>Регіон</th><th>Наставник</th><th>Стажування</th><th>Тест ППС</th><th>Прогрес ППС</th><th>Результат</th><th>Чого не вистачило</th></tr></thead>
     <tbody>${shown.map((r) => `
       <tr>
-        <td>${escapeHtml(r.name)}</td>
-        <td>${escapeHtml(r.position)}</td>
-        <td>${escapeHtml(r.store)}<div class="muted">${escapeHtml(r.region)}</div></td>
-        <td>${escapeHtml(r.mentor || '—')}<div class="muted">${escapeHtml(r.mentorPosition || '')}</div></td>
+        <td>${personCellHtml(r)}</td>
+        <td>${escapeHtml(r.region)}</td>
+        <td>${escapeHtml(r.mentor || '—')}<div class="p-sub">${escapeHtml(r.mentorPosition || '')}</div></td>
         <td>${fmtFeedDate(r.dateStart)} – ${fmtFeedDate(r.dateEndPlan)}</td>
+        <td>${r.examMark > 0 ? badgeHtml(r.examMark) : '<span class="muted">—</span>'}</td>
+        <td>${r.progress == null ? '<span class="muted">—</span>' : fmtPct(r.progress)}</td>
         <td><span class="status-pill ${TRAINEE_STATUS[r.status].cls}">${TRAINEE_STATUS[r.status].label}</span></td>
-        <td>${r.reasons.map(escapeHtml).join('<br>') || '<span class="muted">—</span>'}</td>
-      </tr>`).join('') || '<tr><td colspan="7" class="muted">Немає стажерів для обраних фільтрів</td></tr>'}</tbody>`;
-  document.getElementById('tr-list-note').textContent = rows.length > shown.length
-    ? `Показано перші ${shown.length} з ${rows.length} — уточніть фільтри або пошук.`
-    : `Показано ${rows.length}.`;
+        <td>${r.reasons.map((x) => escapeHtml(x.replace(/(\d)\.(\d+%)/g, '$1,$2'))).join('<br>') || '<span class="muted">—</span>'}</td>
+      </tr>`).join('') || '<tr><td colspan="8" class="muted">Немає стажерів для обраних фільтрів</td></tr>'}</tbody>`;
+  const pages = document.getElementById('tr-list-pages');
+  pages.innerHTML = paginationBarHtml('tr-list', rows.length);
+  wirePagination(pages, 'tr-list', () => renderTraineeList(scoped));
 }
 
 /* ===================== Кадровий резерв (Leader Hub) ===================== */
@@ -3214,6 +4090,37 @@ function renderTraineeList(scoped) {
 // Кадровий резерв / Leader Hub 1.0 / 2.0, built on the team's prototype);
 // here: loading /api/reserve and the editing actions it calls back into.
 const LH_PROGRAMS = { LH1: 'LH 1.0', LH2: 'LH 2.0', TZ: 'LH БЕК', LH3: 'LH 3.0' };
+
+// the training team's data.json: only what the dashboard shows leaves the
+// browser (the file holds more personal data than that)
+async function importTeamJson(file) {
+  let d;
+  try { d = JSON.parse(await file.text()); } catch { throw new Error(`«${file.name}» – не файл data.json`); }
+  const of = (a, progs) => (Array.isArray(a) ? a : []).filter((x) => x && progs.includes(x.prog));
+  const skills = ((d.skills || {}).rows || []).map(({ y, name, tab, reg, store, pos, seg, t, dz, status }) => ({ y, name, tab, reg, store, pos, seg, t, dz, status }));
+  let kc = null; // past streams of Leader Hub КЦ: only for those who see the КЦ
+  if (d.kc && state.sessionData && state.sessionData.kcAccess) {
+    const P = d.kc.people || {};
+    kc = { start: d.kc.start, finish: d.kc.finish, apps: (d.kc.apps || []).map(({ y, dep }) => ({ y, dep })),
+      parts: (d.kc.parts || []).map((x) => ({ year: x.year, name: (P[x.pid] || {}).name, tabs: (P[x.pid] || {}).tabs, napr: x.napr, pos_in: x.pos_in, dep: x.dep, status: x.status, test: x.test, dzp: x.dzp, note: x.note })) };
+  }
+  const r = await api('/api/upload-lh-feedback', { method: 'POST', body: JSON.stringify({ lhapps: of(d.lhapps, ['LH1', 'LH2']), csat: of(d.csat, ['LH1', 'LH2', 'SK', ...(kc ? ['KC'] : [])]), skills, kc }) });
+  if (state.reserve) state.reserve.data = null;
+  state.skills = null;
+  showToast(`Завантажено: заявок ${r.apps}, анкет ${r.csat}, учасників Skills HUB ${r.skills}${r.kc ? `, учасників Leader Hub КЦ ${r.kc}` : ''}`);
+}
+
+// «Skills HUB» (FEED +): the view itself — reserve.js, LeaderHub.skills
+async function renderSkillsView() {
+  const area = document.getElementById('content-area');
+  if (!state.skills) {
+    area.innerHTML = '<div class="card"><span class="spinner"></span> Завантаження…</div>';
+    state.skills = await api('/api/skills');
+  }
+  const up = state.skills.uploadedAt;
+  area.innerHTML = `<div class="last-updated-note">${up ? `Дані відділу навчання: ${fmtUploadedAt(up)}` : ''}</div><div id="skills-root"></div>`;
+  LeaderHub.skills(document.getElementById('skills-root'), state.skills);
+}
 
 async function renderReserveView() {
   const area = document.getElementById('content-area');
@@ -3516,7 +4423,7 @@ function openAddPotentialModal(program, reload) {
       <h2>Додати потенційного</h2>
       <p class="modal-subtitle">Кого можна залучити в програму. Оберіть магазин, щоб побачити всіх, хто там працює, або знайдіть людину за ПІБ / таб. номером (за «Історією працівника»).</p>
       <div class="field-group"><label>Потенційний на</label>
-        <select id="pp-program"><option value="LH2" ${program === 'LH2' ? 'selected' : ''}>Директора (LH 2.0)</option><option value="LH1" ${program === 'LH1' ? 'selected' : ''}>Заступника (LH 1.0)</option><option value="TZ" ${program === 'TZ' ? 'selected' : ''}>Товарознавця (LH БЕК)</option></select></div>
+        <select id="pp-program"><option value="LH2" ${program === 'LH2' ? 'selected' : ''}>Директора</option><option value="LH1" ${program === 'LH1' ? 'selected' : ''}>Заступника</option><option value="TZ" ${program === 'TZ' ? 'selected' : ''}>Товарознавця</option></select></div>
       <div class="pp-find">
         <div class="filter-field"><label for="pp-store">Магазин</label><select id="pp-store"><option value="">Усі магазини</option>${storeOpts}</select></div>
         <div class="filter-field"><label for="pp-q">ПІБ працівника</label><input type="text" class="search-input" id="pp-q" placeholder="Прізвище або таб. номер…"></div>
@@ -3649,15 +4556,14 @@ function kpiPeriodOptions() {
 
 function fmtKpiValue(v, unit) {
   if (v === null || v === undefined) return '<span class="muted">—</span>';
-  const n = (Math.round(v * 10) / 10).toLocaleString('uk-UA');
-  return unit === '%' ? `${n}%` : n;
+  return unit === '%' ? fmtPct(v) : (Math.round(v * 10) / 10).toLocaleString('uk-UA');
 }
 
 function kpiAchievementHtml(a) {
   if (a === null || a === undefined) return '<span class="muted">—</span>';
   const pct = a * 100;
   const cls = pct >= 100 ? 'good' : pct >= 95 ? 'yellow' : 'red';
-  return `<span class="badge status-${cls}">${Math.round(pct * 10) / 10}%</span>`;
+  return `<span class="badge status-${cls}">${fmtPct(pct)}</span>`;
 }
 
 async function renderKpiView() {
@@ -3673,6 +4579,7 @@ async function renderKpiView() {
   }
   area.innerHTML = '<div class="card"><span class="spinner"></span> Розрахунок KPI…</div>';
   const data = await api(`/api/kpi?${qs({ period: k.period, own: k.own.join(',') })}`);
+  if (state.tab !== 'kpi' || isKc()) return; // the user moved on while it loaded
 
   const roleCard = (role) => {
     const verdict = role.index === null
@@ -3705,8 +4612,8 @@ async function renderKpiView() {
     return `
       <div class="card">
         <div class="kpi-role-head">
-          <h3 class="mt-0">${escapeHtml(role.name)}</h3>
-          <div class="kpi-role-index">${role.index !== null ? `Індекс <strong>${Math.round(role.index * 1000) / 10}%</strong>` : ''} ${verdict}</div>
+          <h3 class="mt-0">🎯 ${escapeHtml(role.name)}</h3>
+          <div class="kpi-role-index">${role.index !== null ? `Індекс <strong>${fmtPct(role.index * 100)}</strong>` : ''} ${verdict}</div>
         </div>
         ${ownPicker}
         <div class="table-scroll"><table class="data-table kpi-table">
@@ -3723,7 +4630,7 @@ async function renderKpiView() {
         <select id="kpi-period">${periods.map((p) => `<option value="${p.value}" ${p.value === k.period ? 'selected' : ''}>${p.label}</option>`).join('')}</select>
       </div>
     </div>
-    <div class="table-note" style="margin:-4px 0 12px;">Ціль = база × 1,04 (якщо в документі KPI не вказана інша). Виконання = факт / ціль, не більше ${Math.round(data.cap * 100)}%. Індекс — зважене виконання за вагами ролі; премія є, якщо індекс ≥ ${Math.round(data.bonusThreshold * 100)}%. Поля для KPI без джерела даних заповнюються вручну за обраний період.</div>
+    <div class="table-note" style="margin:0 0 16px;">Ціль = база × 1,04 (якщо в документі KPI не вказана інша). Виконання = факт / ціль, не більше ${Math.round(data.cap * 100)}%. Індекс — зважене виконання за вагами ролі; премія є, якщо індекс ≥ ${Math.round(data.bonusThreshold * 100)}%. Поля для KPI без джерела даних заповнюються вручну за обраний період.</div>
     ${data.roles.map(roleCard).join('')}
   `;
 
@@ -3837,7 +4744,9 @@ async function downloadTabSnapshot() {
   const label = btn.textContent;
   btn.disabled = true; btn.textContent = 'Готую файл…';
   try {
-    const tabName = (document.querySelector('.tabs .tab-btn.active') || {}).textContent || 'Дашборд';
+    const lvName = (document.querySelector('.tabs .tab-btn.active') || {}).textContent || 'Дашборд';
+    const subName = (document.querySelector('#position-switch:not([hidden]) .position-chip.active') || {}).textContent;
+    const tabName = subName ? `${lvName} · ${subName}` : lvName;
     const [css, logo, comfySemiBold, ptRegular, ptMedium, ptBold] = await Promise.all([
       fetch('static/css/style.css').then((r) => r.text()).catch(() => ''),
       fetchAsDataUrl('/static/assets/logo_green.png'),
@@ -3923,7 +4832,7 @@ ${out.innerHTML.replace(/<script/gi, '&lt;script')}
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Навчання COMFY - ${tabName} - ${stamp}.html`.replace(/[\\/:*?"<>|]/g, '_');
+    a.download = `Навчання COMFY - ${tabName.replace(/\p{Extended_Pictographic}\uFE0F?\s*/gu, '')} - ${stamp}.html`.replace(/[\\/:*?"<>|]/g, '_');
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -4115,12 +5024,12 @@ function renderCategoryAnalysisContent() {
     </div>
     <div class="kpi-grid" id="ca-kpi-grid"></div>
     <div class="card">
-      <h3>По регіонах</h3>
+      <h3>🗺 По регіонах</h3>
       <p class="field-hint">Завжди всі регіони, незалежно від фільтра вище. "Проблемні зони" — за якою саме умовою найчастіше не вистачає до 1 категорії серед тих, хто її не отримав за розрахунком (незалежно від погоджень). Клік по регіону — розбивка по магазинах.</p>
       <div class="table-scroll"><table class="data-table" id="ca-regions-table"></table></div>
     </div>
     <div class="card">
-      <h3>Співробітники</h3>
+      <h3>👥 Співробітники</h3>
       <p class="field-hint" id="ca-count-hint"></p>
       <div class="table-scroll"><table class="data-table" id="ca-people-table"></table></div>
       <div id="ca-people-pagination"></div>
@@ -4187,7 +5096,7 @@ function renderCategoryBottlenecksCard(regions, selectedRegion) {
     scopeLabel = 'уся мережа';
   }
   card.innerHTML = `
-    <h3>Вузькі місця — ${scopeLabel}</h3>
+    <h3>⚠️ Вузькі місця — ${scopeLabel}</h3>
     <p class="field-hint">За якою умовою найчастіше не вистачає до 1 категорії (незалежно від погоджень РК).</p>
     ${reasons.length ? `<ul class="bottleneck-list">${reasons.slice(0, 6).map((f) => `
       <li><span>${escapeHtml(f.reason)}</span><strong>${fmtNum(f.count)}</strong></li>`).join('')}</ul>`
@@ -4229,7 +5138,7 @@ function renderCategoryCriteriaCard(position, criteria) {
   const card = document.getElementById('ca-criteria-card');
   if (!criteria) {
     card.innerHTML = `
-      <h3>Умови категоризації — ${escapeHtml(position)}</h3>
+      <h3>📋 Умови категоризації — ${escapeHtml(position)}</h3>
       <p class="field-hint">Критерії ще не задані для цієї посади — без них "проблемні зони" по регіонах не показуватимуть причину.</p>
       <button class="btn btn-secondary btn-sm" id="ca-edit-criteria">Додати критерії</button>
     `;
@@ -4241,7 +5150,7 @@ function renderCategoryCriteriaCard(position, criteria) {
   const toggleLabel = expanded ? 'Згорнути' : 'Розгорнути';
   card.innerHTML = `
     <h3 style="display:flex; align-items:center; flex-wrap:wrap; gap:10px;">
-      <span>Умови категоризації — ${escapeHtml(position)}</span>
+      <span>📋 Умови категоризації — ${escapeHtml(position)}</span>
       <button class="btn btn-secondary btn-sm" id="ca-edit-criteria">Редагувати</button>
     </h3>
     <div class="criteria-body${expanded ? '' : ' collapsed'}" id="ca-criteria-body">
@@ -4394,10 +5303,10 @@ function renderCategoryAnalysisKpis(summary) {
   const cat2Pct = summary.total ? Math.round((summary.category2 / summary.total) * 1000) / 10 : null;
   const tiles = [
     { label: 'Усього співробітників', value: fmtNum(summary.total), accent: '' },
-    { label: 'Категорія 1', value: `${fmtNum(summary.category1)} (${fmtPct(cat1Pct)})`, accent: 'green' },
-    { label: 'Категорія 2', value: `${fmtNum(summary.category2)} (${fmtPct(cat2Pct)})`, accent: 'red' },
-    { label: 'Середній бал тестів', value: fmtPct(summary.avgTests), accent: '' },
-    { label: 'Новачки цього кварталу', value: `${fmtNum(summary.newcomers)} (${fmtPct(summary.newcomersPct)})`, accent: 'yellow' },
+    { label: 'Категорія 1', value: `${fmtNum(summary.category1)} (${fmtPct(cat1Pct)})`, accent: '' },
+    { label: 'Категорія 2', value: `${fmtNum(summary.category2)} (${fmtPct(cat2Pct)})`, accent: '' },
+    { label: 'Середній бал тестів', value: fmtPct(summary.avgTests), accent: accentOf(summary.avgTests) },
+    { label: 'Новачки цього кварталу', value: `${fmtNum(summary.newcomers)} (${fmtPct(summary.newcomersPct)})`, accent: '' },
   ];
   document.getElementById('ca-kpi-grid').innerHTML = tiles.map((tl) => `
     <div class="kpi-tile ${tl.accent ? `accent-${tl.accent}` : ''}">
@@ -4611,12 +5520,12 @@ body { background: var(--color-bg); padding: 24px; }
 </div>
 <div class="kpi-grid" id="x-kpi"></div>
 <div class="card">
-  <h3>По регіонах</h3>
+  <h3>🗺 По регіонах</h3>
   <p class="field-hint">Завжди всі регіони, незалежно від фільтра вище. Клік по регіону — розбивка по магазинах.</p>
   <div class="table-scroll"><table class="data-table" id="x-regions"></table></div>
 </div>
 <div class="card">
-  <h3>Співробітники</h3>
+  <h3>👥 Співробітники</h3>
   <p class="field-hint" id="x-count-hint"></p>
   <div class="table-scroll"><table class="data-table" id="x-people"></table></div>
 </div>
@@ -4631,10 +5540,10 @@ function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 function fmtNum(v) { return v === null || v === undefined || Number.isNaN(v) ? '—' : String(v); }
-function fmtPct(v) { return v === null || v === undefined || Number.isNaN(v) ? '—' : (Math.round(v * 10) / 10) + '%'; }
+function fmtPct(v) { return v === null || v === undefined || Number.isNaN(v) ? '—' : (Math.round(v * 10) / 10).toFixed(1).replace('.', ',') + '%'; }
 function bucket(v) {
-  if (v === null || v === undefined || Number.isNaN(v)) return 'red';
-  if (v >= 90) return 'good'; if (v >= 70) return 'yellow'; if (v >= 40) return 'orange'; return 'red';
+  if (v === null || v === undefined || Number.isNaN(v)) return 'none';
+  if (v >= 80) return 'good'; if (v >= 60) return 'yellow'; return 'red';
 }
 function progressCell(v) {
   const pct = Math.max(0, Math.min(100, v || 0));
@@ -4710,7 +5619,7 @@ function renderCriteriaCard() {
     }
   });
   el.innerHTML =
-    '<h3>Умови категоризації — ' + esc(DATA.position) + '</h3>' +
+    '<h3>📋 Умови категоризації — ' + esc(DATA.position) + '</h3>' +
     '<p style="white-space:pre-wrap; margin:0;">' + esc(DATA.criteriaText) + '</p>' +
     (rulesRows.length ? '<div class="table-scroll"><table class="data-table" style="margin-top:12px;"><thead><tr><th>Критерій</th><th>Умова</th></tr></thead><tbody>' + rulesRows.join('') + '</tbody></table></div>' : '');
 }
@@ -4787,7 +5696,7 @@ function renderBottlenecks(regions, selectedRegion) {
     reasons = Object.entries(totals).map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count);
     scopeLabel = 'уся мережа';
   }
-  el.innerHTML = '<h3>Вузькі місця \\u2014 ' + scopeLabel + '</h3>' +
+  el.innerHTML = '<h3>⚠️ Вузькі місця \\u2014 ' + scopeLabel + '</h3>' +
     '<p class="field-hint">За якою умовою найчастіше не вистачає до 1 категорії (незалежно від погоджень РК).</p>' +
     (reasons.length ? '<ul class="bottleneck-list">' + reasons.slice(0, 6).map((f) => '<li><span>' + esc(f.reason) + '</span><strong>' + fmtNum(f.count) + '</strong></li>').join('') + '</ul>'
       : '<p class="muted">Немає даних.</p>');
@@ -4836,10 +5745,10 @@ function renderKpi(rows, withApprovals) {
   const newcomersPct = total ? Math.round(newcomers / total * 1000) / 10 : null;
   const tiles = [
     ['Усього співробітників', fmtNum(total), ''],
-    ['Категорія 1', fmtNum(cat1) + ' (' + fmtPct(cat1Pct) + ')', 'accent-green'],
-    ['Категорія 2', fmtNum(cat2) + ' (' + fmtPct(cat2Pct) + ')', 'accent-red'],
-    ['Середній бал тестів', fmtPct(avgTests), ''],
-    ['Новачки цього кварталу', fmtNum(newcomers) + ' (' + fmtPct(newcomersPct) + ')', 'accent-yellow'],
+    ['Категорія 1', fmtNum(cat1) + ' (' + fmtPct(cat1Pct) + ')', ''],
+    ['Категорія 2', fmtNum(cat2) + ' (' + fmtPct(cat2Pct) + ')', ''],
+    ['Середній бал тестів', fmtPct(avgTests), avgTests === null ? 'accent-muted' : 'accent-' + (bucket(avgTests) === 'good' ? 'green' : bucket(avgTests))],
+    ['Новачки цього кварталу', fmtNum(newcomers) + ' (' + fmtPct(newcomersPct) + ')', ''],
   ];
   document.getElementById('x-kpi').innerHTML = tiles.map((t) =>
     '<div class="kpi-tile ' + t[2] + '"><div class="kpi-value">' + t[1] + '</div><div class="kpi-label">' + esc(t[0]) + '</div></div>'
@@ -4876,7 +5785,7 @@ render();
 
 /* ===================== «Доступ»: who gets in through Feed ===================== */
 const ACCESS_FIELDS = { mag: 'Відділ', reg: 'Управління', position: 'Посада', tab: 'Таб. №', login: 'Логін Feed' };
-const ACCESS_ROLES = { admin: 'Адмін', hr: 'Регіональна команда', none: 'Без доступу' }; // 'hr' — the role code
+const ACCESS_ROLES = { admin: 'Адмін', hr: 'Регіональна команда', kc_lead: 'Керівник навчання КЦ', kc: 'Навчання КЦ', hr_kc: 'HR КЦ', none: 'Без доступу' }; // 'hr' — the role code
 // «Журнал» (see AUDIT in app.py): every change on the dashboard, filterable
 // by person, section and period.
 let accessTab = 'rules';
@@ -4920,7 +5829,7 @@ async function openAccessModal() {
       <td><select class="ac-op"><option value="contains" ${r.op !== 'equals' ? 'selected' : ''}>містить</option><option value="equals" ${r.op === 'equals' ? 'selected' : ''}>дорівнює</option></select></td>
       <td><input type="text" class="ac-val" value="${escapeHtml(r.value || '')}" style="width:100%;"></td>
       <td><input type="text" class="ac-label" value="${escapeHtml(r.label || '')}" placeholder="підпис" style="width:100%;"></td>
-      <td style="white-space:nowrap;"><button class="btn btn-primary btn-sm ac-save">Зберегти</button> ${r.id ? '<button class="btn btn-secondary btn-sm ac-del" title="Видалити правило">✕</button>' : ''}</td></tr>`;
+      <td style="white-space:nowrap;"><button class="btn btn-secondary btn-sm ac-save" disabled>Зберегти</button> ${r.id ? '<button class="btn btn-secondary btn-sm ac-del" title="Видалити правило">✕</button>' : ''}</td></tr>`;
   root.innerHTML = `
     <div class="modal-backdrop"><div class="modal" style="max-width:1100px;">
       <button class="modal-close" id="ac-close">✕</button>
@@ -4930,7 +5839,7 @@ async function openAccessModal() {
         <button class="position-chip ${accessTab === 'log' ? 'active' : ''}" data-pane="log">Журнал</button>
       </div>
       <div id="ac-pane-rules">
-      <p class="modal-subtitle">Вхід — логіном і паролем Feed. Роль визначають правила за профілем Feed: відділ, управління, посада, таб. № або логін. Якщо людина підходить під кілька правил: «Без доступу» сильніше за все (так можна закрити вхід окремій людині за таб. №), далі Адмін, далі Регіональна команда. Не підійшло жодне — доступу немає. Правила перевіряються при кожному вході.</p>
+      <p class="modal-subtitle">Вхід — логіном і паролем Feed. Роль визначають правила за профілем Feed: відділ, управління, посада, таб. № або логін. Якщо людина підходить під кілька правил: «Без доступу» сильніше за все (так можна закрити вхід окремій людині за таб. №), далі Адмін, далі Керівник навчання КЦ і Навчання КЦ (бачать лише КЦ; KPI КЦ редагує лише керівник), далі HR КЦ (звіти КЦ без KPI, потенційні й коментарі в резерві КЦ), далі Регіональна команда. Не підійшло жодне — доступу немає. Правила перевіряються при кожному вході.</p>
       <h3>Правила</h3>
       <div class="table-scroll"><table class="data-table" id="ac-rules"><thead><tr><th>Роль</th><th>Поле Feed</th><th>Умова</th><th>Значення</th><th>Підпис</th><th></th></tr></thead>
         <tbody>${data.rules.map(ruleRow).join('')}${ruleRow({})}</tbody></table></div>
@@ -4948,6 +5857,11 @@ async function openAccessModal() {
   };
   document.getElementById('ac-tabs').onclick = (e) => { const b = e.target.closest('[data-pane]'); if (b) showPane(b.dataset.pane); };
   showPane(accessTab);
+  // «Зберегти» wakes up only in the row that was changed
+  document.getElementById('ac-rules').addEventListener('input', (ev) => {
+    const b = ev.target.closest('tr').querySelector('.ac-save');
+    b.disabled = false; b.classList.replace('btn-secondary', 'btn-primary');
+  });
   document.getElementById('ac-rules').addEventListener('click', async (ev) => {
     const tr = ev.target.closest('tr');
     try {
@@ -4981,6 +5895,18 @@ function bindTopActions() {
   document.getElementById('btn-category-analysis').addEventListener('click', openCategoryAnalysisView);
 }
 
+// phone: the tab strips scroll sideways – keep the picked tab in view
+function showActiveTabs() {
+  document.querySelectorAll('.tabs, .unit-switch, .position-switch, .kcs-seg').forEach((s) => {
+    const a = s.scrollWidth > s.clientWidth && s.querySelector('.active');
+    if (a) s.scrollLeft += a.getBoundingClientRect().left - s.getBoundingClientRect().left - (s.clientWidth - a.offsetWidth) / 2;
+  });
+}
+document.addEventListener('click', (e) => {
+  if (e.target.closest('.tab-btn, .position-chip, .unit-btn')) [0, 500].forEach((ms) => setTimeout(showActiveTabs, ms));
+});
+
 bindTabs();
+bindUnitSwitch();
 bindTopActions();
 checkSession();

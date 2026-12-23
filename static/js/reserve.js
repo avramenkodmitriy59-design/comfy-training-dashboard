@@ -39,7 +39,7 @@ const IN_RESERVE = (x) => x.prog !== 'LH3';
 const worksNow = (p) => (p.company ? p.company.work : !!p.work);
 
 // ---------- vocab: statuses, colours, descriptions
-const C = { green: 'var(--color-green)', yellow: 'var(--color-yellow)', orange: 'var(--color-orange)', red: 'var(--color-red)', graph: 'var(--color-graphite-dark)', grey: '#b9bcc3', mid: '#8a8d95', blue: '#3b5bdb', violet: '#9c36b5', mob: '#6f8fb3' };
+const C = { green: 'var(--color-green)', yellow: 'var(--color-yellow)', orange: 'var(--color-orange)', red: 'var(--color-red)', graph: 'var(--color-graphite-dark)', grey: '#dadada', mid: '#8a8d95', blue: '#3b5bdb', violet: '#9c36b5', mob: '#6f8fb3' };
 const PSTAT = {
   'Сертифікований': { c: '#12b886', cls: 'st-cert', d: 'Лише LH 2.0: пройшов сертифікацію, попереду може бути співбесіда на посаду Директора. Рахується як «Завершили успішно» і автоматично потрапляє в потенційні; у кадровий резерв — коли статус у програмі зміниться на «Кадровий резерв».' },
   'Кадровий резерв': { c: C.green, cls: 'st-kr', d: 'Успішно завершив програму і готовий до призначення на цільову посаду (LH БЕК — Товарознавець, LH 1.0 — Заступник, LH 2.0 — Директор).' },
@@ -93,6 +93,14 @@ const MET = {
   avail: ['Доступний кадровий резерв (Available Talent Pool)', 'Статус резерву «Кадровий резерв», працює зараз і ще не на цільовій посаді', 'Випускники зі статусом у програмі «Кадровий резерв» і ті, кому адмін поставив цей статус вручну. Потенційні (ІПР, Сертифіковані, додані вручну) і понижені сюди не входять.'],
   ihr: ['Внутрішній потенціал (Internal Hire Rate)', '(Внутрішні призначення + Leader Hub) / Усі призначення на посаду', 'Частка посад, закритих власними співробітниками. Leader Hub — випускники програми (LH БЕК для Товарознавця, LH 1.0 для Заступника, LH 2.0 для Директора), призначені після старту свого потоку.'],
   lhs: ['Частка Leader Hub (Internal Successor Rate)', 'Призначення випускників Leader Hub / Усі призначення на посаду', 'Яку частку призначень закрили випускники програми.'],
+  sk_n: ['Учасників', 'Хто склав хоча б один тест або здав хоча б одне домашнє завдання', 'Записані до потоку, які навчання не почали, не рахуються.'],
+  sk_ok: ['Завершили успішно', 'Успішні / Усі учасники', 'За статусом із файлу відділу навчання. Критерій програми: 40+ балів за ДЗ і середній тест від 85% (2025) чи 80% (2026). Хто звільнився під час навчання, рахується як неуспішний.'],
+  sk_t: ['Складені тести', 'Складали тести / Учасники × 7 модулів', 'Рахуємо кожен тест із результатом понад 0%.'],
+  sk_dz: ['Виконані ДЗ', 'Здані домашні завдання / Учасники × 7 модулів', 'Рахуємо кожне ДЗ з оцінкою понад 0 балів.'],
+  sk_ta: ['Середній тест', 'Сума результатів тестів / 7', 'Пропущений тест рахується як 0%.'],
+  sk_da: ['Бали ДЗ', 'Сума оцінок за 7 домашніх завдань', 'Максимум 70, для успішного завершення потрібно 40+.'],
+  apps: ['Заявок', 'Кількість заявок на участь у програмі', 'За файлом відділу навчання; «—» – списку заявок за цей потік немає. За магазином не рахується.'],
+  csat: ['CSAT навчання', 'Сума оцінок / Кількість відповідей', 'Анкета після програми: «наскільки сподобалось навчання», від 1 до 5. Регіон – з анкети.'],
   p1: ['Пройшли 1 етап', 'Учасники − «Не пройшов навчання»', 'У потоці 2024 — за колонкою «Статус 1 етап» (без відмов і мобілізації на 1 етапі).'],
   potsince: ['У потенційних з', 'ІПР / Сертифікований — від дати завершення потоку; додані вручну — від дати додавання або останнього «✓ Залишити»', 'Понад рік — ⚠️ біля прізвища: треба вирішити, чи людина досі потенційна.'],
   turnover: ['Покриття вакансій HiPo', '(Кадровий резерв + потенційні на посаду) / Вакансії на цій посаді на рік (середнє за останні 2 роки, як у «Потребі на рік»)', 'HiPo — кадровий резерв і потенційні, які працюють зараз; потенційні — автоматично (ІПР, Сертифіковані) і додані вручну. Вакансія відкривається, коли Директор, Заступник чи Товарознавець звільняється, переходить на нижчу посаду (зокрема після тимчасового переведення), на вищу або йде з магазинів в офіс чи регіон (історія магазинів обривається; причину видно з «Історії працівника (компанія)»). Переведення на ту саму посаду в інший магазин не рахується. Регіон — магазину, де відкрилась вакансія. 100% — людей у резерві вистачить на всі вакансії за рік. Це не плинність у розумінні BI (там лише звільнення).'],
@@ -127,7 +135,18 @@ const namesList = (names, max = 18) => { const u = [...new Set(names)]; return e
 // ---------- table: header sort only
 // sort state survives re-renders (e.g. after a status change) — keyed by the table's columns
 const SORTS = new Map();
+// people tables: post and store in small print under the name, not as columns
+function foldPlace(cols) {
+  const by = (k) => cols.find((c) => c.key === k), nm = by('name'), pos = by('pos'), store = by('store');
+  if (!nm || !pos || !store) return cols;
+  const name = Object.assign({}, nm, { cell: (r) => {
+    const v = nm.cell ? nm.cell(r) : nm.text(r), sub = [pos.text(r), store.text(r)].filter((x) => x && x !== '—').join(' · ');
+    return el('div', { class: 'p-name' }, v, sub ? el('div', { class: 'p-sub', text: sub }) : null);
+  } });
+  return cols.filter((c) => c !== pos && c !== store).map((c) => (c === nm ? name : c));
+}
 function makeTable(container, cols, rows, opts = {}) {
+  cols = foldPlace(cols);
   const sk = cols.map((c) => c.key).join('|');
   const st = container._ts || (container._ts = SORTS.get(sk) || { sort: opts.sort || null, dir: opts.dir || 1 });
   SORTS.set(sk, st);
@@ -136,7 +155,7 @@ function makeTable(container, cols, rows, opts = {}) {
   cols.forEach((c) => {
     const lab = el('span', { text: c.label, class: c.tip ? 'has-tip' : null, tip: c.tip ? metTip(c.tip) : null });
     const th = el('th', { class: 'sortable' + (st.sort === c.key ? ' sorted' : '') + (c.num ? ' num' : ''), 'aria-sort': st.sort === c.key ? (st.dir > 0 ? 'ascending' : 'descending') : null },
-      lab, st.sort === c.key ? el('span', { class: 'arr', text: st.dir > 0 ? ' ▲' : ' ▼' }) : null);
+      lab, st.sort === c.key ? el('span', { class: 'arr', text: st.dir > 0 ? ' ▲' : ' ▼' }) : el('span', { class: 'arr idle', text: ' ⇅' }));
     th.addEventListener('click', () => { if (st.sort === c.key) st.dir = -st.dir; else { st.sort = c.key; st.dir = c.num ? -1 : 1; } makeTable(container, cols, rows, opts); });
     head.append(th);
   });
@@ -151,7 +170,7 @@ function makeTable(container, cols, rows, opts = {}) {
     });
   }
   const tb = el('tbody');
-  rs.forEach((r) => {
+  (opts.page ? pageSlice(opts.page, rs) : rs).forEach((r) => { // opts.page: 10 a page, the key of the site's pager
     const tr = el('tr', { class: [opts.onRow ? 'row-clickable' : '', opts.rowCls ? opts.rowCls(r) || '' : ''].join(' ').trim() || null });
     cols.forEach((c) => { const td = el('td', { class: [c.num ? 'num' : '', c.wrap ? 'wrap' : ''].join(' ').trim() || null }); const v = c.cell ? c.cell(r) : c.text(r); td.append(v == null ? '' : v); tr.append(td); });
     if (opts.onRow) tr.addEventListener('click', () => opts.onRow(r));
@@ -162,6 +181,11 @@ function makeTable(container, cols, rows, opts = {}) {
   if (!rs.length) tb.append(el('tr', {}, el('td', { colspan: cols.length, class: 'empty', text: 'Немає даних за вибраними фільтрами' })));
   container.append( // no «Рядків: N» — not useful here
     el('div', { class: 'table-scroll' + (opts.tall ? ' tall' : '') }, el('table', { class: 'data-table' + (opts.cls ? ' ' + opts.cls : '') }, el('thead', {}, head), tb, foot)));
+  if (opts.page) {
+    const pager = el('div'); pager.innerHTML = paginationBarHtml(opts.page, rs.length);
+    wirePagination(pager, opts.page, () => makeTable(container, cols, rows, opts));
+    container.append(pager);
+  }
 }
 const T = (key, label, text, extra = {}) => Object.assign({ key, label, text: (r) => { const v = text(r); return v == null ? '' : String(v); } }, extra);
 
@@ -170,8 +194,8 @@ function tile(value, label, sub, cls, tipKey) {
   return el('div', { class: 'kpi-tile' }, el('div', { class: 'kpi-value ' + (cls || ''), text: value }),
     el('div', { class: 'kpi-label' + (tipKey ? ' has-tip' : ''), text: label, tip: tipKey ? metTip(tipKey) : null }), sub ? el('div', { class: 'kpi-sub', text: sub }) : null);
 }
-const rateCls = (v) => v == null ? '' : v >= 0.7 ? 'v-good' : v >= 0.5 ? 'v-yellow' : v >= 0.3 ? 'v-orange' : 'v-red';
-const cellCls = (v) => v == null ? 'c-none' : v >= 0.7 ? 'c-good' : v >= 0.5 ? 'c-yellow' : v >= 0.3 ? 'c-orange' : 'c-red';
+const rateCls = (v) => v == null ? '' : v >= 0.8 ? 'v-good' : v >= 0.6 ? 'v-yellow' : 'v-red';
+const cellCls = (v) => v == null ? 'c-none' : v >= 0.8 ? 'c-good' : v >= 0.6 ? 'c-yellow' : 'c-red';
 const rateCell = (v) => el('span', { class: 'cell ' + cellCls(v), text: fmtPct(v) });
 // a filter in the site's one format: small uppercase label above a rounded field
 const ff = (label, control, cls) => el('div', { class: 'filter-field' + (cls ? ' ' + cls : '') }, el('label', { text: label }), control);
@@ -199,7 +223,7 @@ function stackBars(rows, dict, keys, opts = {}) {
     keys.forEach((k) => {
       const arr = r.segs[k] || []; if (!arr.length) return;
       const w = arr.length / max * 100;
-      track.append(el('div', { class: 'hb-seg', style: `width:${w}%;background:${dict[k].c};color:${['#111', C.graph, C.blue, C.violet, C.red, C.mob, C.mid].includes(dict[k].c) ? '#fff' : '#1f2228'}`,
+      track.append(el('div', { class: 'hb-seg', style: `width:${w}%;background:${dict[k].c};color:${['#111', C.graph, C.blue, C.violet, C.red, C.mob, C.mid].includes(dict[k].c) ? '#fff' : '#484848'}`,
         tip: () => [el('b', { text: `${r.label} · ${k}: ${arr.length}` }), opts.noNames || !arr.some(Boolean) ? null : namesList(arr.filter(Boolean))] }, w >= 4 ? String(arr.length) : ''));
     });
     box.append(el('div', { class: 'hb-row' + (r.sub ? ' hb-sub' : '') }, el('div', { class: 'hb-label', text: r.label }), track, el('div', { class: 'hb-tot', text: tot ? String(tot) : '—' })));
@@ -459,7 +483,7 @@ function renderReserve(root) {
   const byReg = !state.reg;
   const where = (x) => (byReg ? x.fReg : x.fStore);
   const keys = uniqSorted(aRows.concat(pRows).map(where));
-  const AV = { 'Кадровий резерв': { c: C.green }, 'Потенційні': { c: C.yellow, ink: '#1f2228' } };
+  const AV = { 'Кадровий резерв': { c: C.green }, 'Потенційні': { c: C.yellow, ink: '#484848' } };
   const avChart = stackBars(keys.map((k) => ({ label: k, segs: {
     'Кадровий резерв': aRows.filter((x) => where(x) === k).map((x) => person(x.pid).name),
     'Потенційні': pRows.filter((x) => where(x) === k).map((x) => person(x.pid).name) } }))
@@ -621,7 +645,7 @@ function openSpeed(rows, title) {
     T('st', 'Старт потоку', (r) => fmtDate(r.st), { sortv: (r) => r.st }),
     T('ap', 'Призначення', (r) => (r.ap ? `${fmtDate(r.ap.d)} · ${r.ap.to}` : ''), { sortv: (r) => (r.ap ? r.ap.d : '') }),
     T('days', 'Днів від старту', (r) => r.days, { num: true, sortv: (r) => r.days }),
-    T('bucket', 'Коли', (r) => r.bucket, { cell: (r) => el('span', { class: 'pill', style: `background:${SPEED[r.bucket].c};color:${[C.green, '#12b886', C.yellow, C.grey].includes(SPEED[r.bucket].c) ? '#1f2228' : '#fff'}`, text: r.bucket }), sortv: (r) => Object.keys(SPEED).indexOf(r.bucket) }),
+    T('bucket', 'Коли', (r) => r.bucket, { cell: (r) => el('span', { class: 'pill', style: `background:${SPEED[r.bucket].c};color:${[C.green, '#12b886', C.yellow, C.grey].includes(SPEED[r.bucket].c) ? '#484848' : '#fff'}`, text: r.bucket }), sortv: (r) => Object.keys(SPEED).indexOf(r.bucket) }),
     T('now', 'Зараз', (r) => { const p = person(r.pid); return p.work === null ? 'немає в історії' : p.work ? `${p.cur_pos} · ${p.cur_store}` : 'не працює'; }),
   ], rows, { onRow: (r) => openPerson(r.pid), sort: 'days', dir: 1, tall: true });
   const md = speedMedian(rows), n = rows.filter((r) => r.days != null && r.days <= SPEED_WINDOW).length, sh = speedShare(rows);
@@ -814,7 +838,7 @@ function renderInternal() {
     const n = { LH: a.filter((x) => x.cat === 'LH'), VP: a.filter((x) => x.cat === 'ВП').length, ZP: a.filter((x) => x.cat === 'ЗП').length };
     const ihr = ratio(n.LH.length + n.VP, a.length);
     wrap.append(el('div', { class: 'donut-col' }, el('div', { class: 'yr-chip', text: String(y) + (y === Number(D.today.slice(0, 4)) ? '*' : '') }),
-      a.length ? donut([{ k: 'Внутрішнє призначення', n: n.VP, c: C.green }, { k: 'Зовнішнє призначення', n: n.ZP, c: C.orange }, { k: `Leader Hub (${prog})`, n: n.LH.length, c: C.grey, ink: '#1f2228', names: n.LH.map((x) => x.n) }], fmtPct(ihr), 'внутрішній потенціал') : el('div', { class: 'empty', text: 'Немає призначень' }),
+      a.length ? donut([{ k: 'Внутрішнє призначення', n: n.VP, c: C.green }, { k: 'Зовнішнє призначення', n: n.ZP, c: C.orange }, { k: `Leader Hub (${prog})`, n: n.LH.length, c: C.grey, ink: '#484848', names: n.LH.map((x) => x.n) }], fmtPct(ihr), 'внутрішній потенціал') : el('div', { class: 'empty', text: 'Немає призначень' }),
       el('div', { class: 'kpi-sub center', text: `${a.length} призначень · LH ${fmtPct(ratio(n.LH.length, a.length))}` })));
   });
   return card('internal', ['🔄 ', el('span', { class: 'has-tip', text: 'Внутрішні призначення', tip: metTip('ihr') })],
@@ -958,20 +982,30 @@ function renderProgram(root, prog) {
     tile(String(m.g), '🎓 Завершили успішно', isL1 ? `КР ${m.cnt['Кадровий резерв']} · ІПР ${m.cnt['ІПР']} · Призн. ${m.cnt['Призначення']}` : `Серт. ${m.cnt['Сертифікований']} · КР ${m.cnt['Кадровий резерв']} · Призн. ${m.cnt['Призначення']}`),
     tile(fmtPct(m.conv), `🚀 Конверсія в ${target}`, `${m.app} з ${m.g}`, rateCls(m.conv), 'conv'),
     tile(fmtPct(m.ret), '🤝 Утримання випускників', `${m.work} з ${m.g}`, rateCls(m.ret), 'ret')));
-  root.append(el('div', { class: 'kpi-grid k3' },
+  const fb = hasFeedback(prog) ? csatOf(prog, state.year, state.reg) : null;
+  const shownYears = [...new Set(base.map((x) => x.year))];
+  const fbYears = fb ? uniqSorted(fb.rows.map((o) => String(o.y))) : [];
+  root.append(el('div', { class: 'kpi-grid ' + (fb ? 'k4' : 'k3') },
     clickTile(tile(md != null ? `${md} дн.` : '—', '⏱ Швидкість виходу на посаду',
       md != null ? `≈ ${String(Math.round(md / 30.4 * 10) / 10).replace('.', ',')} міс · медіана з ${inWin.length} призначень (≤ 12 міс від старту)${during ? ` · з них ${during} — під час навчання` : ''}` : 'ще немає призначень', null, 'speed'), openSp),
     clickTile(tile(fmtShare(sh), '⚡ Призначені за 6 місяців', `${sh.n} з ${sh.of} випускників${sh.open ? ' · * потік ще триває' : ''}`, rateCls(sh.v), 'speed6'), openSp),
     clickTile(tile(String(hit.length), '🔀 Призначення неуспішних', hit.length ? `отримали посаду ${target} зі статусом ${ngList} · натисніть для переліку` : `ніхто без успішного завершення не отримав посаду ${target}`, null, 'nograd'),
-      () => openNoGrad(hit, target))));
+      () => openNoGrad(hit, target)),
+    fb ? tile(state.store || fb.avg == null ? '—' : num2(fb.avg), '😊 CSAT навчання', state.store ? 'за магазином не рахується'
+      : fb.n ? `з 5 · ${fb.n} відповідей · ${fbYears.join(', ')}` : 'опитування ще не було', null, 'csat') : null));
 
   // Leader Hub 3.0: selection → check-points → final status
   if ((D.funnel || []).some((f) => f.prog === prog)) root.append(renderFunnel(prog));
 
+  // switch: programme outcome / status now (from the employee history)
+  const now = state.stView === 'now';
+  const dict = now ? ASTAT : PSTAT, stOf = now ? actualStatus : (x) => x.status;
+  const stSwitch = () => el('div', { class: 'seg-row' }, seg([['prog', 'На момент завершення програми'], ['now', 'Зараз']], now ? 'now' : 'prog', (v) => state.stView = v));
+  if (fb) root.append(renderPath(prog, base, dict, stOf, stSwitch(), shownYears));
   // donut + success by region
   const g1 = el('div', { class: 'grid-2' });
-  const dParts = stKeys.map((s) => ({ k: s, n: base.filter((x) => x.status === s).length, c: PSTAT[s].c, ink: [C.yellow, C.grey, C.green].includes(PSTAT[s].c) ? '#1f2228' : '#fff', names: base.filter((x) => x.status === s).map((x) => person(x.pid).name) }));
-  g1.append(card(prog + '-summary', '📊 Підсумки навчання | Статуси' + (state.year ? ` · потік ${state.year}` : ''), 'Розподіл учасників за фінальним статусом. Наведіть на сектор, щоб побачити ПІБ.',
+  const dParts = stKeys.map((s) => ({ k: s, n: base.filter((x) => x.status === s).length, c: PSTAT[s].c, ink: [C.yellow, C.grey, C.green].includes(PSTAT[s].c) ? '#484848' : '#fff', names: base.filter((x) => x.status === s).map((x) => person(x.pid).name) }));
+  if (!fb) g1.append(card(prog + '-summary', '📊 Підсумки навчання | Статуси' + (state.year ? ` · потік ${state.year}` : ''), 'Розподіл учасників за фінальним статусом. Наведіть на сектор, щоб побачити ПІБ.',
     el('div', { class: 'donut-wrap' }, donut(dParts, String(m.n), 'учасників'), el('div', { class: 'legend col' }, stKeys.map((s) => el('span', { tip: statusTip(PSTAT, s) }, el('i', { style: `background:${PSTAT[s].c}` }), `${s} — ${m.cnt[s]}`))))));
   const regs = uniqSorted(base.map((x) => x.reg));
   const sr = regs.map((r) => Object.assign({ r }, metrics(base.filter((x) => x.reg === r))));
@@ -989,15 +1023,12 @@ function renderProgram(root, prog) {
     el('div', { class: 'pbars' }, sr.sort((a, b) => (b.prog || 0) - (a.prog || 0)).map((r) => pair(r.r, r.cert, r.prog)))));
   root.append(g1);
 
-  // statuses by region
-  // switch: programme outcome / status now (from the employee history)
-  const now = state.stView === 'now';
-  const dict = now ? ASTAT : PSTAT, stOf = now ? actualStatus : (x) => x.status;
+  // statuses by region (beside the success where there is no donut)
   const aKeys = Object.keys(dict).filter((k) => parts.some((x) => stOf(x) === k));
-  root.append(card(prog + '-regions', '🗺 Статуси учасників по регіонах',
+  (fb ? g1 : root).append(card(prog + '-regions', '🗺 Статуси учасників по регіонах',
     now ? `Статус зараз, за «Історією працівника» на ${fmtDate(D.today)}: звільнені — «Звільнення», ті, хто на посаді ${target} чи вище — «Призначення», понижені після призначення — «Пониження»; решта — статус у програмі. Регіон — на момент старту. Наведіть на смугу, щоб побачити ПІБ.`
       : 'Регіон — на момент старту. Наведіть на смугу, щоб побачити ПІБ.',
-    el('div', { class: 'seg-row' }, seg([['prog', 'Статус на момент завершення програми'], ['now', 'Статус на зараз']], now ? 'now' : 'prog', (v) => state.stView = v)),
+    fb ? null : stSwitch(),
     legend(dict, aKeys), stackBars(regs.map((r) => { const g = parts.filter((x) => x.reg === r); const segs = {}; aKeys.forEach((s) => segs[s] = g.filter((x) => stOf(x) === s).map((x) => person(x.pid).name)); return { label: r, segs }; })
       .sort((a, b) => Object.values(b.segs).flat().length - Object.values(a.segs).flat().length), dict, aKeys)));
 
@@ -1023,6 +1054,7 @@ function renderProgram(root, prog) {
   root.append(card(prog + '-table', '📋 Показники по регіонах', 'Наведіть на назву показника, щоб побачити формулу.', rbox));
   makeTable(rbox, [
     T('r', 'Регіон', (r) => r.r),
+    fb ? T('ap', 'Заявок', (r) => dash(r.ap), { num: true, sortv: (r) => r.ap, tip: 'apps' }) : null,
     T('n', 'Учасників', (r) => r.n, { num: true, sortv: (r) => r.n }),
     T('p1', 'Пройшли 1 етап', (r) => r.p1, { num: true, sortv: (r) => r.p1, tip: 'p1' }),
     T('g', 'Завершили успішно', (r) => r.g, { num: true, sortv: (r) => r.g }),
@@ -1030,23 +1062,24 @@ function renderProgram(root, prog) {
     T('prog', 'Успішність програми', (r) => fmtPct(r.prog), { num: true, sortv: (r) => r.prog, cell: (r) => rateCell(r.prog), tip: 'prog' }),
     T('conv', 'Конверсія', (r) => fmtPct(r.conv), { num: true, sortv: (r) => r.conv, cell: (r) => rateCell(r.conv), tip: 'conv' }),
     T('ret', 'Утримання', (r) => fmtPct(r.ret), { num: true, sortv: (r) => r.ret, cell: (r) => rateCell(r.ret), tip: 'ret' }),
-  ], sr, { sort: 'prog', dir: -1, total: () => ({ r: 'Разом', n: tot.n, p1: tot.p1, g: tot.g, cert: fmtPct(tot.cert), prog: fmtPct(tot.prog), conv: fmtPct(tot.conv), ret: fmtPct(tot.ret) }) });
+  ].filter(Boolean), sr.map((r) => Object.assign(r, { ap: state.store ? null : appsOf(prog, shownYears, r.r) })), { sort: 'prog', dir: -1, total: () => ({ r: 'Разом', ap: dash(state.store ? null : appsOf(prog, shownYears, state.reg)), n: tot.n, p1: tot.p1, g: tot.g, cert: fmtPct(tot.cert), prog: fmtPct(tot.prog), conv: fmtPct(tot.conv), ret: fmtPct(tot.ret) }) });
   // streams side by side: region / store filters apply, the year filter doesn't
   {
     const cb = all.filter((x) => (!state.reg || x.reg === state.reg) && (!state.store || x.store === state.store));
-    const cr = [...new Set(cb.map((x) => x.year))].sort().map((y) => Object.assign({ y }, metrics(cb.filter((x) => x.year === y))));
+    const cr = [...new Set(cb.map((x) => x.year))].sort().map((y) => Object.assign({ y, ap: state.store ? null : appsOf(prog, [y], state.reg), cs: fb && !state.store ? csatOf(prog, y, state.reg).avg : null }, metrics(cb.filter((x) => x.year === y))));
     const cbox = el('div', { class: 'cohort-table' }); // stretched to the chart's height
     makeTable(cbox, [
-      T('y', 'Потік', (r) => r.y), T('n', 'Учасників', (r) => r.n, { num: true, sortv: (r) => r.n }), T('g', 'Успішно', (r) => r.g, { num: true, sortv: (r) => r.g }),
+      T('y', 'Потік', (r) => r.y), fb ? T('ap', 'Заявок', (r) => dash(r.ap), { num: true, sortv: (r) => r.ap, tip: 'apps' }) : null, T('n', 'Учасників', (r) => r.n, { num: true, sortv: (r) => r.n }), T('g', 'Успішно', (r) => r.g, { num: true, sortv: (r) => r.g }),
       T('cert', 'Сертифікація', (r) => fmtPct(r.cert), { num: true, sortv: (r) => r.cert, cell: (r) => rateCell(r.cert), tip: 'cert' }),
       T('prog', 'Програма', (r) => fmtPct(r.prog), { num: true, sortv: (r) => r.prog, cell: (r) => rateCell(r.prog), tip: 'prog' }),
       T('conv', 'Конверсія', (r) => fmtPct(r.conv), { num: true, sortv: (r) => r.conv, cell: (r) => rateCell(r.conv), tip: 'conv' }),
       T('ret', 'Утримання', (r) => fmtPct(r.ret), { num: true, sortv: (r) => r.ret, cell: (r) => rateCell(r.ret), tip: 'ret' }),
-    ], cr, { sort: 'y', dir: 1 });
+      fb ? T('cs', 'CSAT', (r) => (r.cs == null ? '—' : num2(r.cs)), { num: true, sortv: (r) => r.cs, tip: 'csat' }) : null,
+    ].filter(Boolean), cr, { sort: 'y', dir: 1 });
     const SER = [['prog', 'Успішність програми', C.green], ['cert', 'Успішність сертифікації', C.violet], ['conv', 'Конверсія', C.yellow], ['ret', 'Утримання', C.blue]];
     // only when there is more than one stream to compare
     if (cr.length > 1) root.append(card(prog + '-cohorts', '📅 Порівняння потоків', 'Фільтри регіону й магазину діють; фільтр року — ні.',
-      el('div', { class: 'cohort-grid' }, cbox, el('div', {}, lineChart(cr.map((r) => String(r.y)), SER.map(([k, label, c]) => ({ label, c, vals: cr.map((r) => r[k]) }))),
+      el('div', { class: 'cohort-grid' + (fb ? ' cohort-wide' : '') }, cbox, el('div', {}, lineChart(cr.map((r) => String(r.y)), SER.map(([k, label, c]) => ({ label, c, vals: cr.map((r) => r[k]) }))),
         el('div', { class: 'legend center' }, SER.map(([, label, c]) => el('span', {}, el('i', { style: `background:${c}` }), label)))))));
   }
 
@@ -1061,9 +1094,12 @@ function renderProgram(root, prog) {
   const curP = uniqSorted(rows0.map((x) => x.cur));
   if (!regsP.includes(pf.reg)) pf.reg = ''; if (!storesP.includes(pf.store)) pf.store = ''; if (!yearsP.includes(pf.year)) pf.year = '';
   if (!pstP.includes(pf.pst)) pf.pst = ''; if (!curP.includes(pf.cur)) pf.cur = '';
-  const pRows = rows0.filter((x) => (!pf.reg || x.here.reg === pf.reg) && (!pf.store || x.here.store === pf.store) && (!pf.year || String(x.year) === pf.year)
+  const worksP = (x) => worksNow(person(x.pid));
+  const pRows0 = rows0.filter((x) => (!pf.reg || x.here.reg === pf.reg) && (!pf.store || x.here.store === pf.store) && (!pf.year || String(x.year) === pf.year)
     && (!pf.pst || x.status === pf.pst) && (!pf.cur || x.cur === pf.cur)
     && (!pf.q || person(x.pid).name.toLowerCase().includes(pf.q.toLowerCase()) || (person(x.pid).tabs || [person(x.pid).tab]).includes(pf.q.trim())));
+  const nWork = pRows0.filter(worksP).length;
+  const pRows = pf.work ? pRows0.filter((x) => worksP(x) === (pf.work === 'yes')) : pRows0;
   let qt;
   const pq = el('input', { type: 'search', class: 'search-input', id: 'pt-q', placeholder: 'ПІБ або таб. номер', value: pf.q,
     oninput: (ev) => { clearTimeout(qt); qt = setTimeout(() => { pf.q = ev.target.value.trim(); render(); const n = ROOT.querySelector('#pt-q'); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 300); } });
@@ -1078,7 +1114,7 @@ function renderProgram(root, prog) {
     el('div', { class: 'rs-hint' },
       el('p', { text: 'Посада, регіон і магазин — на момент оновлення дашборду (для звільнених — на момент звільнення); стартові — у підказці на ПІБ.' }),
       el('p', { text: `Наведіть на ПІБ, щоб побачити результати навчання та «старт → зараз»; натисніть — щоб відкрити історію.${admin ? ' Статус у програмі й коментар можна змінити, натиснувши на клітинку. Коментар тут — окремий, адмінський: його бачать лише адміністратори. Потоки й учасників — у ⚙️ Налаштуваннях угорі.' : ''}` })),
-    ptools, pbox));
+    ptools, el('div', { class: 'seg-row' }, seg([['', `Усі · ${pRows0.length}`], ['yes', `Працюють · ${nWork}`], ['no', `Звільнені · ${pRows0.length - nWork}`]], pf.work, (v) => pf.work = v)), pbox));
   makeTable(pbox, [
     T('name', 'ПІБ', (r) => person(r.pid).name, { cell: nameCell }),
     T('year', 'Потік', (r) => r.year, { num: true, sortv: (r) => r.year }),
@@ -1093,8 +1129,102 @@ function renderProgram(root, prog) {
   // Leader Hub 3.0: the participants right after the stage funnel
   const fnCard = root.querySelector(`#${prog}-funnel`), peopleCard = root.querySelector(`#${prog}-people`);
   if (fnCard && peopleCard) fnCard.after(peopleCard);
+  if (fb) renderFeedback(root, prog);
 }
-const partState = { q: '', reg: '', store: '', year: '', pst: '', cur: '' };
+
+// ---------- Leader Hub 1.0 / 2.0: applications and CSAT (see lh_feedback.py)
+const num2 = (v) => v.toFixed(2).replace('.', ',');
+const dash = (v) => (v == null ? '—' : String(v));
+const CSAT_C = { 5: 'var(--color-green)', 4: '#8fd97f', 3: 'var(--color-yellow)', 2: 'var(--color-orange)', 1: 'var(--color-red)' };
+const hasFeedback = (prog) => ['apps', 'scores'].some((k) => ((D.feedback || {})[k] || []).some((o) => o.prog === prog));
+function csatOf(prog, year, reg) {
+  const rows = D.feedback.scores.filter((o) => o.prog === prog && (!year || String(o.y) === String(year)) && (!reg || o.reg === reg) && o.r != null);
+  return { rows, n: rows.length, avg: rows.length ? rows.reduce((a, o) => a + o.r, 0) / rows.length : null };
+}
+// null when even one of the streams has no applications list
+function appsOf(prog, years, reg) {
+  const A = D.feedback ? D.feedback.apps.filter((a) => a.prog === prog) : [];
+  if (!years.length || years.some((y) => !A.some((a) => a.y === y))) return null;
+  return A.filter((a) => years.includes(a.y) && (!reg || a.reg === reg)).reduce((s, a) => s + a.n, 0);
+}
+// applications → participants → statuses, one bar
+const DARK_SEG = new Set(['#111', C.graph, C.blue, C.violet, C.red, C.mob, C.mid, '#4a7dfc', '#9b2c2c']);
+function renderPath(prog, base, dict, stOf, stSwitch, years) {
+  const apps = state.store ? null : appsOf(prog, years, state.reg), n = base.length;
+  const out = apps == null ? 0 : Math.max(0, apps - n);
+  const segs = Object.keys(dict).map((k) => ({ k, c: dict[k].c, rows: base.filter((x) => stOf(x) === k) })).filter((x) => x.rows.length);
+  const step = (v, label, sub) => el('div', { class: 'path-step' }, el('b', { text: v }), el('span', { text: label }), sub ? el('i', { text: sub }) : null);
+  const okN = base.filter((x) => x.grad).length;
+  const bar = el('div', { class: 'path-bar' },
+    out ? el('div', { class: 'path-seg path-out', style: `flex:${out} 0 0`, tip: () => [el('b', { text: `Не потрапили до програми: ${out}` }), el('div', { class: 'muted', text: `${fmtPct(out / apps)} заявок` })] }, el('span', { text: String(out) })) : null,
+    segs.map((x) => el('div', { class: 'path-seg', style: `flex:${x.rows.length} 0 0;background:${x.c};color:${DARK_SEG.has(x.c) ? '#fff' : '#484848'}`,
+      tip: () => [el('b', { text: `${x.k}: ${x.rows.length} (${fmtPct(x.rows.length / n)} учасників)` }), namesList(x.rows.map((r) => person(r.pid).name))] },
+    x.rows.length / (n + out) >= 0.035 ? el('span', { text: String(x.rows.length) }) : null)));
+  const missing = years.filter((y) => appsOf(prog, [y]) == null);
+  return card(prog + '-path', '🔻 Від заявки до результату' + (state.year ? ` · потік ${state.year}` : ''),
+    'Скільки людей подали заявку, скільки потрапили до програми і чим для них закінчилось навчання. Наведіть на частину смуги, щоб побачити ПІБ.',
+    stSwitch,
+    el('div', { class: 'path-steps' }, step(dash(apps), 'подали заявку', apps == null && !state.store && missing.length ? `немає списку за ${missing.join(', ')}` : null),
+      el('span', { class: 'path-arr', text: '→' }), step(String(n), 'учасників', apps ? `${fmtPct(n / apps)} від заявок` : null),
+      el('span', { class: 'path-arr', text: '→' }), step(String(okN), 'завершили успішно', n ? `${fmtPct(okN / n)} учасників` : null)),
+    bar,
+    el('div', { class: 'legend' }, out ? el('span', {}, el('i', { class: 'path-out' }), `Не потрапили до програми — ${out}`) : null,
+      segs.map((x) => el('span', { tip: statusTip(dict, x.k) }, el('i', { style: `background:${x.c}` }), `${x.k} — ${x.rows.length}`))));
+}
+const lhState = state;
+const fbState = { kind: 'z', theme: -1, topicY: '' };
+function renderFeedback(root, prog, state = lhState, words = { by: 'по регіонах', near: 'регіоном', off: 'Фільтри регіону й магазину тут не діють.', offCsat: 'Фільтр магазину тут не діє.' }) {
+  const F = D.feedback, inP = (o) => o.prog === prog && (!state.year || String(o.y) === state.year);
+  const cs = csatOf(prog, state.year, state.reg);
+  if (!F.scores.some((o) => o.prog === prog)) return;
+  const yearNote = state.year ? `потік ${state.year}` : `опитування ${uniqSorted(F.scores.filter((o) => o.prog === prog).map((o) => String(o.y))).join(', ')}`;
+  const noReg = state.reg || state.store ? ` ${words.off}` : '';
+  const none = () => el('div', { class: 'empty', text: 'Немає відповідей за вибраними фільтрами' });
+  root.append(el('h3', { class: 'fb-title', text: '💬 Відгуки учасників' }));
+  // scores by region + topics
+  const keys = ['5 ★', '4 ★', '3 ★', '2 ★', '1 ★'], dict = Object.fromEntries(keys.map((k) => [k, { c: CSAT_C[k[0]] }]));
+  const used = keys.filter((k) => cs.rows.some((o) => `${Math.round(o.r)} ★` === k));
+  const rows = uniqSorted(cs.rows.map((o) => o.reg)).map((reg) => {
+    const g = cs.rows.filter((o) => o.reg === reg), avg = g.reduce((a, o) => a + o.r, 0) / g.length;
+    return { label: `${reg} · ${num2(avg)}`, avg, segs: Object.fromEntries(used.map((k) => [k, g.filter((o) => `${Math.round(o.r)} ★` === k).map(() => '')])) };
+  }).sort((a, b) => b.avg - a.avg);
+  const g = el('div', { class: 'grid-2' });
+  g.append(card(prog + '-csat', `😊 CSAT ${words.by}`, `«Наскільки сподобалось навчання», 1–5: середня оцінка поруч із ${words.near}, праворуч – кількість відповідей. ${yearNote[0].toUpperCase()}${yearNote.slice(1)}.${state.store ? ` ${words.offCsat}` : ''}`,
+    cs.n ? el('div', { class: 'legend' }, used.map((k) => el('span', {}, el('i', { style: `background:${dict[k].c}` }), `${k} — ${cs.rows.filter((o) => `${Math.round(o.r)} ★` === k).length}`))) : null,
+    cs.n ? stackBars(rows, dict, used, { noNames: true }) : none()));
+  const tAll = F.topics.filter(inP), tYears = uniqSorted(tAll.map((t) => String(t.y)));
+  if (!tYears.includes(fbState.topicY)) fbState.topicY = tYears[tYears.length - 1] || '';
+  const topics = tAll.filter((t) => String(t.y) === fbState.topicY).map((t) => Object.assign({ net: t.b - t.w }, t)).sort((a, b) => b.net - a.net || b.b - a.b);
+  const mx = Math.max(1, ...topics.map((t) => Math.max(t.b, t.w)));
+  const tbar = (v, cls, label, t) => el('div', { class: 'top-bar-line' }, el('i', { class: cls, style: `width:${v / mx * 85}%`, tip: () => [el('b', { text: t }), el('div', { text: `${label}: ${v}` })] }), el('span', { text: String(v) }));
+  g.append(card(prog + '-topics', '🏅 Оцінка тем', `Скільки учасників назвали тему найцікавішою (зелений) і найменш цікавою (червоний); праворуч – різниця.${noReg}`,
+    tYears.length > 1 ? el('div', { class: 'seg-row' }, seg(tYears.map((y) => [y, y]), fbState.topicY, (v) => fbState.topicY = v)) : null,
+    topics.length ? el('div', { class: 'top-list' }, topics.map((t, i) => el('div', { class: 'top-row' }, el('span', { class: 'top-n', text: String(i + 1) }), el('span', { text: t.t }),
+      el('div', {}, tbar(t.b, 'top-b', 'Найцікавіша', t.t), tbar(t.w, 'top-w', 'Найменш цікава', t.t)),
+      el('b', { class: 'top-s ' + (t.net > 0 ? 'v-good' : t.net < 0 ? 'v-red' : ''), text: (t.net > 0 ? '+' : '') + t.net })))) : none()));
+  root.append(g);
+  // themes + comments (the text comes to administrators only)
+  const Z = fbState.kind === 'z', names = Z ? F.zones : F.strong;
+  const pool = F.comments.filter((c) => inP(c) && c.k === fbState.kind);
+  const themes = names.map((k, i) => ({ k, i, n: pool.filter((c) => c.th.includes(i)).length })).filter((x) => x.n).sort((a, b) => b.n - a.n).slice(0, 10);
+  if (!themes.some((x) => x.i === fbState.theme)) fbState.theme = -1;
+  const texts = F.comments.some((c) => c.t != null), tmx = Math.max(1, ...themes.map((x) => x.n));
+  const pick = (i) => { fbState.theme = fbState.theme === i ? -1 : i; render(); };
+  const row = (x, j) => [el('span', { class: 'top-n', text: String(j + 1) }), el('span', { text: x.k }),
+    el('span', { class: 'fb-bar' }, el('i', { style: `width:${x.n / tmx * 100}%;background:${Z ? C.orange : C.green}` })), el('b', { class: 'top-s', text: String(x.n) })];
+  const top = card(prog + '-fb-top', `🔝 ТОП-10: ${Z ? 'зони розвитку' : 'сильні сторони'}`,
+    `Скільки коментарів згадують тему; тему визначаємо за ключовими словами.${texts ? ' Натисніть на тему, щоб побачити її коментарі.' : ''}${noReg}`,
+    el('div', { class: 'seg-row' }, seg([['z', 'Зони розвитку'], ['s', 'Сильні сторони']], fbState.kind, (v) => { fbState.kind = v; fbState.theme = -1; })),
+    themes.length ? el('div', { class: 'top-list' }, themes.map((x, j) => (texts
+      ? el('button', { type: 'button', class: 'top-row fb-th' + (x.i === fbState.theme ? ' on' : ''), 'aria-pressed': String(x.i === fbState.theme), onclick: () => pick(x.i) }, row(x, j))
+      : el('div', { class: 'top-row' }, row(x, j))))) : none());
+  if (!texts) { root.append(top); return; }
+  const list = fbState.theme < 0 ? pool : pool.filter((c) => c.th.includes(fbState.theme));
+  root.append(el('div', { class: 'grid-2' }, top, card(prog + '-fb-com', `💬 Коментарі · ${list.length}`, 'Без регіону й імені. Бачать лише адміністратори.',
+    fbState.theme >= 0 ? el('div', { class: 'seg-row' }, el('button', { type: 'button', class: 'btn btn-secondary btn-sm', text: `✕ ${names[fbState.theme]}`, onclick: () => pick(fbState.theme) })) : null,
+    list.length ? el('div', { class: 'fb-list' }, list.map((c) => el('div', { class: 'fb-item' }, el('span', { text: c.t }), el('span', { class: 'muted', text: String(c.y) })))) : none())));
+}
+const partState = { q: '', reg: '', store: '', year: '', pst: '', cur: '', work: '' };
 
 // «Воронка етапів» (Leader Hub 3.0): everyone from the file → passed the selection
 // → КТ 1 → КТ 2 → КТ 3 → finished successfully; a click shows the people
@@ -1451,7 +1581,7 @@ function renderPotentials(root) {
     const none = sts.filter((x) => !x[k].length).length;
     // «−N»: potentials toward this post who left the company in the last month,
     // until this viewer has opened the list
-    const potTile = tile(String(b[k].length), `🌱 Потенційні на ${to}`, `програма ${prog}`);
+    const potTile = tile(String(b[k].length), `🌱 Потенційні на ${to}`);
     const badge = goneBadge(code, to, 'pot');
     if (badge) potTile.append(badge);
     return el('div', { class: 'pot-group' },
@@ -1561,13 +1691,126 @@ function fillFilters() {
   ROOT.querySelector('#ff-work').hidden = state.tab !== 'reserve';
   document.querySelectorAll('#f-work button').forEach((b) => { const on = (b.dataset.v === 'work') === state.workOnly; b.classList.toggle('active', on); b.setAttribute('aria-pressed', String(on)); });
 }
+let VIEW = null; // another view built on the same pieces (Skills HUB) redraws itself
 function render() {
+  if (VIEW) { VIEW(); return; }
   fillFilters();
   ROOT.querySelectorAll('.lh-tabs .tab-btn').forEach((b) => { b.classList.toggle('active', b.dataset.tab === state.tab); b.setAttribute('aria-selected', String(b.dataset.tab === state.tab)); });
   const root = $('#view'); root.replaceChildren(); tipBox().hidden = true; tipTarget = null;
   if (state.tab === 'reserve') renderReserve(root);
   else if (state.tab === 'pot') renderPotentials(root);
   else renderProgram(root, TAB_PROG[state.tab]);
+}
+
+// ================= «Skills HUB» (FEED +) =================
+const SKS = {
+  'Завершили успішно': { c: C.green, cls: 'st-kr', d: 'Статус «Пройдено» або «Пройдено успішно» у файлі відділу навчання.' },
+  'Не склали': { c: C.yellow, cls: 'st-ipr', d: 'Дійшли до кінця, але не набрали потрібних балів за ДЗ чи тести.' },
+  'Не завершили': { c: C.red, cls: 'st-fail', d: 'Почали навчання, але не завершили програму.' },
+  'Звільнились під час навчання': { c: '#111', cls: 'st-dis', d: 'Звільнились до кінця потоку. Рахуються як неуспішні.' },
+};
+const SK_ONE = { 'Завершили успішно': 'Успішно', 'Не склали': 'Не складено', 'Не завершили': 'Не завершено', 'Звільнились під час навчання': 'Звільнення' }; // one person
+const SKN = {
+  'Працюють на тій самій посаді': { c: C.green, d: 'За «Історією працівника» працюють на тій самій посаді, що й під час навчання.' },
+  'Змінили посаду': { c: C.blue, d: 'Працюють, але вже на іншій посаді.' },
+  'Не працюють': { c: '#111', d: 'За «Історією працівника» зараз не працюють у магазинах.' },
+  'Немає в історії': { c: C.grey, d: 'Не знайдено в «Історії працівника» ні за табельним номером, ні за ПІБ.' },
+};
+const skNow = (r) => (r.work == null ? 'Немає в історії' : !r.work ? 'Не працюють' : r.curPos === r.pos ? 'Працюють на тій самій посаді' : 'Змінили посаду');
+const skTest = (r) => r.t.reduce((a, v) => a + (v || 0), 0) / r.t.length;
+const skDz = (r) => Math.round(r.dz.reduce((a, v) => a + (v || 0), 0) * 10) / 10;
+const skState = { year: '', reg: '', store: '', seg: '', now: false, q: '', work: '' };
+function skStats(rows, feedback, year, reg) {
+  const share = (k) => ratio(rows.reduce((a, r) => a + r[k].filter((v) => v > 0).length, 0), rows.reduce((a, r) => a + r[k].length, 0));
+  const sc = feedback.scores.filter((o) => (!year || String(o.y) === year) && (reg ? o.reg === reg : !o.other) && o.r != null);
+  const ok = rows.filter((r) => r.status === 'Завершили успішно').length;
+  return { n: rows.length, ok, succ: ratio(ok, rows.length), t: share('t'), dz: share('dz'), gone: rows.filter((r) => r.status === 'Звільнились під час навчання').length,
+    cs: sc.length ? sc.reduce((a, o) => a + o.r, 0) / sc.length : null, csN: sc.length };
+}
+function renderSkills() {
+  const f = skState, S = D.rows;
+  ROOT.replaceChildren(); tipBox().hidden = true; tipTarget = null;
+  if (!S.length) {
+    ROOT.append(el('div', { class: 'empty-state' }, el('h2', { text: 'Skills HUB' }), el('p', { text: 'Даних ще немає. Адміністратор може завантажити файл data.json через «Завантажити дані вручну».' })));
+    return;
+  }
+  const is = (r, skip) => (skip === 'year' || !f.year || String(r.y) === f.year) && (skip === 'reg' || ((!f.reg || r.reg === f.reg) && (!f.store || r.store === f.store))) && (!f.seg || r.seg === f.seg);
+  const P = S.filter((r) => is(r));
+  const set = (k, v) => { f[k] = v; if (k === 'reg') f.store = ''; resetPageState('sk-people'); render(); };
+  const sel = (label, k, all, vals, cls) => ff(label, el('select', { 'aria-label': label, onchange: (e) => set(k, e.target.value) },
+    el('option', { value: '', text: all }), vals.map((v) => el('option', { value: v, text: v, selected: v === f[k] || null }))), cls);
+  ROOT.append(el('div', { class: 'filters' },
+    sel('Рік (потік)', 'year', 'Усі роки', uniqSorted(S.map((r) => String(r.y)))), sel('Регіон', 'reg', 'Усі регіони', uniqSorted(S.map((r) => r.reg))),
+    sel('Магазин', 'store', 'Усі магазини', uniqSorted(S.filter((r) => !f.reg || r.reg === f.reg).map((r) => r.store)), 'wide'), sel('Сегмент', 'seg', 'Усі', uniqSorted(S.map((r) => r.seg))),
+    el('button', { class: 'btn btn-secondary btn-sm', type: 'button', text: 'Скинути', onclick: () => { Object.assign(f, { year: '', reg: '', store: '', seg: '', q: '', work: '' }); resetPageState('sk-people'); render(); } })));
+  // the survey has only the region: no score under a store / segment filter
+  const m = skStats(P, D.feedback, f.year, f.reg), noCs = f.store || f.seg;
+  ROOT.append(el('div', { class: 'kpi-grid k5' },
+    tile(String(m.n), '👥 Учасників', f.reg || noCs ? 'почали навчання' : `у списках потоків ${Object.entries(D.listed).filter(([y]) => !f.year || y === f.year).reduce((a, [, n]) => a + n, 0)}`, null, 'sk_n'),
+    tile(fmtPct(m.succ), '🎓 Завершили успішно', `${m.ok} з ${m.n}`, rateCls(m.succ), 'sk_ok'),
+    tile(fmtPct(m.t), '📝 Складені тести', 'з 7 модулів', rateCls(m.t), 'sk_t'),
+    tile(fmtPct(m.dz), '📒 Виконані ДЗ', 'з 7 модулів', rateCls(m.dz), 'sk_dz'),
+    tile(noCs || m.cs == null ? '—' : num2(m.cs), '😊 CSAT навчання', noCs ? 'лише за роком і регіоном' : m.csN ? `з 5 · ${m.csN} відповідей` : 'немає відповідей', null, 'csat')));
+
+  // started → outcome, one bar
+  const dict = f.now ? SKN : SKS, stOf = f.now ? skNow : (r) => r.status;
+  const segs = Object.keys(dict).map((k) => ({ k, c: dict[k].c, rows: P.filter((r) => stOf(r) === k) })).filter((x) => x.rows.length);
+  const step = (v, label, sub) => el('div', { class: 'path-step' }, el('b', { text: v }), el('span', { text: label }), sub ? el('i', { text: sub }) : null);
+  const working = P.filter((r) => r.work).length;
+  ROOT.append(card('sk-path', '🔻 Результат навчання', f.now ? `Де учасники зараз, за «Історією працівника» на ${fmtDate(D.today)}. Наведіть на частину смуги, щоб побачити ПІБ.` : 'Чим закінчилось навчання для тих, хто його почав. Наведіть на частину смуги, щоб побачити ПІБ.',
+    el('div', { class: 'seg-row' }, seg([[false, 'На момент завершення програми'], [true, 'Зараз']], f.now, (v) => f.now = v)),
+    el('div', { class: 'path-steps' }, step(String(m.n), 'почали навчання'), el('span', { class: 'path-arr', text: '→' }),
+      f.now ? step(String(working), 'працюють', m.n ? `${fmtPct(working / m.n)} учасників` : null) : step(String(m.ok), 'завершили успішно', m.n ? `${fmtPct(m.succ)} учасників` : null)),
+    m.n ? el('div', { class: 'path-bar' }, segs.map((x) => el('div', { class: 'path-seg', style: `flex:${x.rows.length} 0 0;background:${x.c};color:${DARK_SEG.has(x.c) ? '#fff' : '#484848'}`,
+      tip: () => [el('b', { text: `${x.k}: ${x.rows.length} (${fmtPct(x.rows.length / m.n)})` }), namesList(x.rows.map((r) => r.name))] }, x.rows.length / m.n >= 0.035 ? el('span', { text: String(x.rows.length) }) : null)))
+      : el('div', { class: 'empty', text: 'Немає даних за вибраними фільтрами' }),
+    el('div', { class: 'legend' }, segs.map((x) => el('span', { tip: statusTip(dict, x.k) }, el('i', { style: `background:${x.c}` }), `${x.k} — ${x.rows.length}`)))));
+
+  const rateCols = [
+    T('n', 'Учасників', (r) => r.n, { num: true, sortv: (r) => r.n, tip: 'sk_n' }), T('ok', 'Успішно', (r) => r.ok, { num: true, sortv: (r) => r.ok }),
+    T('succ', 'Успішність', (r) => fmtPct(r.succ), { num: true, sortv: (r) => r.succ, cell: (r) => rateCell(r.succ), tip: 'sk_ok' }),
+    T('t', 'Тести', (r) => fmtPct(r.t), { num: true, sortv: (r) => r.t, cell: (r) => rateCell(r.t), tip: 'sk_t' }),
+    T('dz', 'ДЗ', (r) => fmtPct(r.dz), { num: true, sortv: (r) => r.dz, cell: (r) => rateCell(r.dz), tip: 'sk_dz' }),
+    T('gone', 'Звільнились', (r) => r.gone, { num: true, sortv: (r) => r.gone }),
+    T('cs', 'CSAT', (r) => (r.cs == null || noCs ? '—' : num2(r.cs)), { num: true, sortv: (r) => r.cs, tip: 'csat' })];
+  const yb = el('div'), rb = el('div');
+  makeTable(yb, [T('y', 'Потік', (r) => r.y), ...rateCols], uniqSorted(S.map((r) => String(r.y))).map((y) => Object.assign({ y }, skStats(S.filter((r) => String(r.y) === y && is(r, 'year')), D.feedback, y, f.reg))),
+    { sort: 'y', dir: 1, rowCls: (r) => (f.year && r.y !== f.year ? 'faded-row' : null) });
+  ROOT.append(card('sk-years', '📅 Порівняння потоків', 'Фільтр року тут не діє, решта фільтрів діють.', yb));
+  const R = S.filter((r) => is(r, 'reg'));
+  // the regional team: other regions are totals only, for comparison
+  const O = D.others.filter((o) => (!f.year || String(o.y) === f.year) && (!f.seg || o.seg === f.seg));
+  const other = uniqSorted(O.map((o) => o.reg)).map((x) => {
+    const g = O.filter((o) => o.reg === x), sum = (k) => g.reduce((a, o) => a + o[k], 0), n = sum('n'), cs = skStats([], D.feedback, f.year, x);
+    return { r: x, other: true, n, ok: sum('ok'), succ: ratio(sum('ok'), n), t: ratio(sum('t'), n * D.modules), dz: ratio(sum('dz'), n * D.modules), gone: sum('gone'), cs: cs.cs };
+  });
+  makeTable(rb, [T('r', 'Регіон', (r) => r.r), ...rateCols], uniqSorted(R.map((r) => r.reg)).map((x) => Object.assign({ r: x }, skStats(R.filter((r) => r.reg === x), D.feedback, f.year, x))).concat(other),
+    { sort: 'succ', dir: -1, onRow: (r) => { if (!r.other) set('reg', f.reg === r.r ? '' : r.r); }, rowCls: (r) => (r.other ? 'faded-row' : f.reg ? (f.reg === r.r ? 'selected-row' : 'faded-row') : null) });
+  ROOT.append(card('sk-regions', '🏆 Успішність по регіонах', 'Регіон – на момент навчання. Натисніть на регіон, щоб застосувати фільтр; ще раз – щоб зняти.' + (other.length ? ' Блідим – інші регіони, для порівняння.' : ''), rb));
+
+  // people
+  const Q = P.filter((r) => !f.q || r.name.toLowerCase().includes(f.q.toLowerCase())), works = Q.filter((r) => r.work).length;
+  const list = f.work ? Q.filter((r) => !!r.work === (f.work === 'yes')) : Q;
+  let qt;
+  const q = el('input', { type: 'search', class: 'search-input', id: 'sk-q', placeholder: 'Пошук за ПІБ', value: f.q, oninput: (ev) => { clearTimeout(qt); qt = setTimeout(() => {
+    set('q', ev.target.value.trim()); const n = $('#sk-q'); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 300); } });
+  const modTip = (r) => () => [el('b', { text: r.name }), el('div', { class: 'muted', text: `Потік ${r.y} · ${[r.pos, r.store].filter(Boolean).join(' · ')}` }),
+    el('table', { class: 'sk-mod' }, el('tr', {}, el('th', { text: 'Модуль' }), r.t.map((_, i) => el('th', { text: String(i + 1) }))),
+      el('tr', {}, el('td', { text: 'Тест' }), r.t.map((v) => el('td', { text: v ? `${Math.round(v * 100)}%` : '—' }))), el('tr', {}, el('td', { text: 'ДЗ, балів' }), r.dz.map((v) => el('td', { text: v ? String(v).replace('.', ',') : '—' }))))];
+  const pb = el('div');
+  ROOT.append(card('sk-people', '👥 Учасники', `Посада й магазин під ПІБ – на ${fmtDate(D.today)}, для звільнених – останні. Наведіть на ПІБ, щоб побачити результати за модулями.`,
+    el('div', { class: 'filters-inline part-tools' }, ff('ПІБ працівника', q, 'wide')),
+    el('div', { class: 'seg-row' }, seg([['', `Усі · ${Q.length}`], ['yes', `Працюють · ${works}`], ['no', `Не працюють · ${Q.length - works}`]], f.work, (v) => { f.work = v; resetPageState('sk-people'); })), pb));
+  makeTable(pb, [
+    T('name', 'ПІБ', (r) => r.name, { cell: (r) => el('span', { class: 'link', text: r.name, tip: modTip(r) }) }),
+    T('pos', 'Посада', (r) => r.curPos || r.pos), T('store', 'Магазин', (r) => r.curStore || r.store),
+    T('reg', 'Регіон', (r) => r.reg), T('y', 'Потік', (r) => r.y, { num: true, sortv: (r) => r.y }),
+    T('st', 'Статус', (r) => r.status, { cell: (r) => el('span', { class: 'pill ' + SKS[r.status].cls, text: SK_ONE[r.status], tip: statusTip(SKS, r.status) }), sortv: (r) => Object.keys(SKS).indexOf(r.status) }),
+    T('ta', 'Середній тест', (r) => fmtPct(skTest(r)), { num: true, sortv: skTest, cell: (r) => rateCell(skTest(r)), tip: 'sk_ta' }),
+    T('da', 'Бали ДЗ', (r) => `${String(skDz(r)).replace('.', ',')} / 70`, { num: true, sortv: skDz, tip: 'sk_da' }),
+    T('w', 'Зараз', (r) => (r.work == null ? 'немає в історії' : r.work ? 'працює' : 'не працює'), { sortv: (r) => (r.work ? 0 : 1) }),
+  ], list, { sort: 'st', dir: 1, page: 'sk-people' });
+  renderFeedback(ROOT, 'SK', f);
 }
 
 const SHELL = `
@@ -1630,6 +1873,16 @@ function bind() {
 }
 
 window.LeaderHub = {
+  // the pieces for views in other files (kc-managers.js); mount: draw(root) runs on every render()
+  kit: { el, T, tile, card, ff, seg, makeTable, rateCell, rateCls, fmtPct, ratio, uniqSorted, MET, C, DARK_SEG, num2, namesList, statusTip, renderFeedback: (root, prog, f, words) => renderFeedback(root, prog, f, words), render: () => render(),
+    hideTip() { tipBox().hidden = true; tipTarget = null; },
+    mount(rootEl, draw, data) { // data.feedback — for renderFeedback
+      if (data) D = data;
+      ROOT = rootEl; HOOKS = {}; VIEW = () => draw(rootEl);
+      if (!document.getElementById('tip')) document.body.append(el('div', { class: 'tip', id: 'tip', hidden: true, role: 'tooltip' }));
+      rootEl.classList.add('lh-root');
+      render();
+    } },
   // potentials toward a programme who work now — for adding to a new stream
   potentials(prog) {
     if (!D) return [];
@@ -1641,7 +1894,7 @@ window.LeaderHub = {
   },
   // data: /api/reserve; hooks: { newStream(prog), addParticipant(prog, year), deleteStream(prog, year), setStatus(part, status), removeParticipant(part, name) }
   mount(rootEl, data, hooks) {
-    D = data; PEOPLE = data.people; ROOT = rootEl; HOOKS = hooks; RES = null;
+    VIEW = null; D = data; PEOPLE = data.people; ROOT = rootEl; HOOKS = hooks; RES = null;
     END = {};
     START = {};
     (data.streams || []).forEach((s) => { if (s.date_end) END[s.program + s.year] = s.date_end; if (s.date_start) START[s.program + s.year] = s.date_start; });
@@ -1650,6 +1903,17 @@ window.LeaderHub = {
     rootEl.innerHTML = SHELL;
     bind();
     render();
+  },
+  // «Skills HUB» (FEED +): data — /api/skills
+  skills(rootEl, data) {
+    D = data; PEOPLE = {}; RES = null; ROOT = rootEl; HOOKS = {}; VIEW = renderSkills;
+    if (!document.getElementById('tip')) document.body.append(el('div', { class: 'tip', id: 'tip', hidden: true, role: 'tooltip' }));
+    rootEl.classList.add('lh-root');
+    render();
+  },
+  skillsOverview: (data) => {
+    const last = Math.max(...data.rows.map((r) => r.y)), of = (y) => skStats(data.rows.filter((r) => r.y === y), data.feedback, String(y));
+    return { y: last, now: of(last), was: data.rows.some((r) => r.y === last - 1) ? of(last - 1) : null };
   },
   // fresh data after an edit: re-render in place, same tab / filters / scroll
   update(data) {
@@ -1665,5 +1929,29 @@ window.LeaderHub = {
   },
   // keep filters / tab when re-mounting after an edit
   setYear(y) { state.year = String(y); },
+  // «Огляд» роздрібу: the tab's headline numbers for the whole network, no filters —
+  // «Доступно зараз» (кадровий резерв / потенційні) and «Покриття вакансій HiPo»
+  overview(data) {
+    if (D !== data) {
+      D = data; PEOPLE = data.people; RES = null; END = {}; START = {};
+      (data.streams || []).forEach((s) => { if (s.date_end) END[s.program + s.year] = s.date_end; if (s.date_start) START[s.program + s.year] = s.date_start; });
+    }
+    const keep = { year: state.year, reg: state.reg, store: state.store, pos: state.pos, prog: state.prog, q: state.q };
+    Object.assign(state, { year: '', reg: '', store: '', pos: '', prog: '', q: '' });
+    try {
+      const base = reserveBase();
+      const from = new Date(D.today); from.setFullYear(from.getFullYear() - VAC_YEARS);
+      const since = from.toISOString().slice(0, 10);
+      const KINDS = ['Звільнення', 'Пониження', 'Підвищення', 'Перехід поза магазини'];
+      const lv = D.leaves.filter((l) => KINDS.includes(l.kind) && l.d >= since && l.d <= D.today);
+      return ['Директор', 'Заступник', 'Товарознавець'].map((grp) => {
+        const prog = GRP_PROG[grp];
+        const res = base.filter((x) => x.prog === prog && x.av === 'КР').length;
+        const pot = potRows(prog).length;
+        const vac = perYear(lv.filter((l) => l.grp === grp).length);
+        return { grp, res, pot, vac, cov: lv.some((l) => l.grp === grp) ? ratio(res + pot, vac) : null };
+      });
+    } finally { Object.assign(state, keep); }
+  },
 };
 })();

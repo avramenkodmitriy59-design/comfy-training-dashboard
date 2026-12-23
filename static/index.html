@@ -36,7 +36,7 @@
       <img class="logo" src="static/assets/logo_green.png" alt="COMFY">
       <div>
         <div class="brand-title">Навчання COMFY</div>
-        <div class="brand-subtitle">Залученість і успішність навчання по мережі</div>
+        <div class="brand-subtitle" id="brand-subtitle">Залученість і успішність навчання по мережі</div>
       </div>
     </div>
     <div class="top-actions">
@@ -56,13 +56,20 @@
   </div>
 
   <div class="tabs-row">
+  <div class="unit-switch" id="unit-switch" role="group" aria-label="Напрям" hidden>
+    <button type="button" class="unit-btn" data-unit="retail">🏬 Роздріб</button>
+    <button type="button" class="unit-btn" data-unit="kc">🎧 КЦ</button>
+    <button type="button" class="unit-btn" data-unit="office">🏢 Офіс</button>
+    <button type="button" class="unit-btn" data-unit="dc">📦 РЦ</button>
+    <button type="button" class="unit-btn" data-unit="delivery">🚚 Доставка</button>
+  </div>
   <div class="tabs">
-    <button class="tab-btn active" data-tab="overall">Все навчання</button>
-    <button class="tab-btn" data-tab="attestation">Атестація</button>
-    <button class="tab-btn" data-tab="project">Проєкти</button>
-    <button class="tab-btn" data-tab="trainees">Стажери</button>
-    <button class="tab-btn" data-tab="reserve">Кадровий резерв</button>
-    <button class="tab-btn" data-tab="kpi">KPI</button>
+    <button class="tab-btn" data-level="home" hidden>📊 Огляд</button>
+    <button class="tab-btn" data-level="start">🌱 COMFY START</button>
+    <button class="tab-btn active" data-level="daily">📚 FEED DAILY</button>
+    <button class="tab-btn" data-level="plus">🧩 FEED +</button>
+    <button class="tab-btn" data-level="up">🚀 FEED UP</button>
+    <button class="tab-btn" data-level="kpi">🎯 KPI</button>
   </div>
   <button class="btn btn-secondary btn-sm" id="btn-snapshot" title="Зберегти поточну вкладку як HTML-файл (знімок з вибраними фільтрами)">⬇️ Завантажити HTML</button>
   </div>
@@ -83,6 +90,12 @@
 <script src="static/js/vendor/xlsx.full.min.js"></script>
 <script src="static/js/vendor/chart.umd.min.js"></script>
 <script src="static/js/reserve.js"></script>
+<script src="static/js/kc-reserve.js"></script>
+<script src="static/js/kc-start.js"></script>
+<script src="static/js/kc-kpi.js"></script>
+<script src="static/js/kc-managers.js"></script>
+<script src="static/js/trainees-now.js"></script>
+<script src="static/js/home.js"></script>
 <script src="static/js/app.js"></script>
 </body>
 </html>

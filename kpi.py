@@ -49,13 +49,13 @@ ROLES = [
         ("att_retail", "Середній бал атестації роздрібу",
          "Середнє із середніх балів по кожній посаді (6 посад), кожна важить однаково", 0.40, 89.0, 92.6, "бал"),
         ("trainees_all", "Успішність стажерів (усі посади)",
-         "Успішно завершили стажування / усі, хто завершив, за плановою датою завершення", 0.30, None, None, "%"),
+         "Успішно завершили стажування / усі, хто завершив або звільнився під час нього, за плановою датою завершення", 0.30, None, None, "%"),
         ("internal_appointments", "Закриття вакансій внутрішніми призначеннями",
          "ВП / (ВП + ЗП): директор, заступники, товарознавець, комірник. Без ротацій", 0.20, 86.0, 89.4, "%"),
     ]},
     {"key": "product_lead", "name": "Керівник групи продуктового навчання", "kpis": [
         ("trainees_sellers", "Успішність стажерів продавців",
-         "Виконали обидві норми (товарообіг і асс + сервіси) / усі, хто завершив", 0.30, 70.0, 72.8, "%"),
+         "Виконали обидві норми (товарообіг і асс + сервіси) / усі, хто завершив або звільнився під час стажування", 0.30, 70.0, 72.8, "%"),
         ("category2", "Вихід на 2-гу категорію",
          "Вийшли на 2-гу категорію і вище / усі, хто завершив стажування (відступ 2 міс.)", 0.15, 47.0, 48.9, "%"),
         ("att_sellers", "Рівень знань продавців",
@@ -67,7 +67,7 @@ ROLES = [
         ("att_back", "Середній бал атестації бек-посад",
          "Середнє із середніх по посадах: товарознавець, касир, СМ, комірник", 0.40, 88.5, 92.0, "бал"),
         ("trainees_back", "Успішність стажерів бек-посад",
-         "Пройшли стажування за критеріями посади у Feed / усі, хто завершив", 0.35, None, None, "%"),
+         "Пройшли стажування за критеріями посади у Feed / усі, хто завершив або звільнився під час стажування", 0.35, None, None, "%"),
         ("engagement_back", "Залученість бек-посад до навчання",
          "Середній прогрес по всьому призначеному навчанню (АТТ + регулярне): ТЗ, касир, СМ, комірник, вантажник. "
          "Без тих, хто без призначень", 0.25, 57.8, 60.1, "%"),
@@ -82,7 +82,7 @@ ROLES = [
     {"key": "process_spec", "name": "Фахівець з розвитку персоналу (навчання з процесів)", "own_positions": True, "kpis": [
         ("att_own", "Середній бал атестації своїх посад", "Середнє із середніх по закріплених бек-посадах",
          0.40, None, None, "бал"),
-        ("trainees_own", "Успішність стажерів своїх посад", "Пройшли стажування / усі, хто завершив, по своїх посадах",
+        ("trainees_own", "Успішність стажерів своїх посад", "Пройшли стажування / усі, хто завершив або звільнився під час стажування, по своїх посадах",
          0.30, None, None, "%"),
         ("engagement_own", "Залученість своїх посад до навчання",
          "Середній прогрес закріплених посад по всьому призначеному навчанню", 0.30, None, None, "%"),
@@ -134,13 +134,14 @@ class KpiData:
 
     def trainee_success(self, quarters, types=None):
         """% successful among trainees whose internship was planned to end in
-        the period and is over (dismissed-during-internship / unjudged left
-        out — see feed_sync.trainee_success)."""
+        the period and is over. Dismissed during the internship = not
+        successful (agreed 2026-12-22); unjudged are left out — see
+        feed_sync.trainee_success."""
         months = [(y, (q - 1) * 3 + i) for y, q in quarters for i in (1, 2, 3)]
         where = " OR ".join("(year = ? AND month = ?)" for _ in months)
         params = [x for ym in months for x in ym]
-        sql = (f"SELECT SUM(success) AS ok, COUNT(success) AS n FROM trainees WHERE ({where}) "
-               "AND dismissed = 0 AND success IS NOT NULL AND substr(date_end_plan, 1, 10) <= ?")
+        sql = (f"SELECT SUM(CASE WHEN dismissed = 0 THEN success ELSE 0 END) AS ok, COUNT(*) AS n FROM trainees WHERE ({where}) "
+               "AND (dismissed = 1 OR (success IS NOT NULL AND substr(date_end_plan, 1, 10) <= ?))")
         params.append(self.today)
         if types is not None:
             sql += f" AND newbie_type IN ({','.join('?' for _ in types)})"

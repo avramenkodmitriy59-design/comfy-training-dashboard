@@ -85,9 +85,9 @@ def _new_bucket(extra=None):
 
 
 def _has_score(row):
-    """Whether a row's score counts toward the average: anyone who started
-    — except per-topic rows (see /api/summary with a topic) can be passed
-    without having a mark at all (a topic with no test), flagged has_score=0."""
+    """Whether a row's score counts toward the average: has_score where the
+    source gives it (retail and per-topic rows, see _detail_source in app.py),
+    otherwise anyone who started."""
     if "has_score" in row:
         return bool(row["has_score"])
     return row["progress"] > 0
@@ -117,9 +117,7 @@ def aggregate(rows):
             return
         b["count"] += 1
         b["progressSum"] += row["progress"]
-        # Average score is computed only over people who actually started
-        # (progress > 0) — otherwise everyone who hasn't begun yet (score 0)
-        # drags the average down alongside people who genuinely failed.
+        b["markSum"] = b.get("markSum", 0.0) + (row["score"] or 0) * row["assigned"]
         if _has_score(row):
             b["scoreSum"] += row["score"]
             b["scoreCount"] += 1
@@ -141,8 +139,13 @@ def aggregate(rows):
             totals["completed"] += row["completed"]
             totals["count"] += 1
             totals["progressSum"] += row["progress"]
+            totals["markSum"] = totals.get("markSum", 0.0) + (row["score"] or 0) * row["assigned"]
             if row["progress"] == 0:
                 totals["notStarted"] += 1
+            # share of assigned lessons passed: 0 / 1–49 / 50–99 / 100 % (КЦ «Щоденне навчання»)
+            share = row["completed"] / row["assigned"] * 100 if row["assigned"] else 0
+            band = "p0" if share <= 0 else "p1_49" if share < 50 else "p50_99" if share < 100 else "p100"
+            totals[band] = totals.get(band, 0) + 1
             if _has_score(row):
                 totals["scoreSum"] += row["score"]
                 totals["scoreCount"] += 1

@@ -94,6 +94,21 @@ CREATE TABLE IF NOT EXISTS trainees (
 );
 CREATE INDEX IF NOT EXISTS idx_trainees_month ON trainees(year, month);
 
+-- Everyone in an internship right now, mentor or not (see trainees_now.py).
+-- «Now» = seen_at of the last sync; older rows = left the list, last known state.
+-- marks = [[category_id, topics, passed, mark, date]]
+CREATE TABLE IF NOT EXISTS trainees_now (
+    user_id INTEGER PRIMARY KEY, name TEXT NOT NULL, region TEXT, store TEXT, type TEXT, position TEXT, pps_id INTEGER,
+    assigned TEXT, eval_start TEXT, eval_end TEXT, mentor_id INTEGER, mentor TEXT,
+    progress REAL, done INTEGER, going INTEGER, todo INTEGER, mark REAL, exam REAL, finished TEXT, hours REAL,
+    ok INTEGER, reasons TEXT, marks TEXT, first_seen TEXT, seen_at TEXT
+);
+CREATE TABLE IF NOT EXISTS trainees_now_days (
+    day TEXT NOT NULL, region TEXT, position TEXT, n INTEGER, no_mentor INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_trainees_now_days ON trainees_now_days(day);
+CREATE TABLE IF NOT EXISTS pps_categories (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+
 -- "Кадровий резерв" (Leader Hub): participants file (one row per person per
 -- stream, replaced as a whole on upload), store -> region map (the employee
 -- history has no region), and the employee position history from BI
@@ -121,6 +136,48 @@ CREATE TABLE IF NOT EXISTS lh_streams (
     date_start TEXT,
     date_end TEXT,
     PRIMARY KEY (program, year)
+);
+-- Leader Hub 1.0 / 2.0 (see lh_feedback.py): applications to the programme and
+-- the participants' CSAT answers (texts — JSON lists), without names.
+CREATE TABLE IF NOT EXISTS lh_applications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    program TEXT NOT NULL,
+    year INTEGER NOT NULL,
+    region TEXT
+);
+CREATE TABLE IF NOT EXISTS lh_csat (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    program TEXT NOT NULL,
+    year INTEGER NOT NULL,
+    region TEXT,
+    score REAL,
+    likes TEXT NOT NULL DEFAULT '[]',
+    suggestions TEXT NOT NULL DEFAULT '[]',
+    best TEXT NOT NULL DEFAULT '[]',
+    worst TEXT NOT NULL DEFAULT '[]'
+);
+-- «Навчання керівників» КЦ (see kc_managers.py): topics and person × topic results
+CREATE TABLE IF NOT EXISTS kc_manager_topics (
+    year INTEGER NOT NULL, topic INTEGER NOT NULL, title TEXT NOT NULL, period TEXT, PRIMARY KEY (year, topic)
+);
+CREATE TABLE IF NOT EXISTS kc_manager_results (
+    year INTEGER NOT NULL, topic INTEGER NOT NULL, name TEXT NOT NULL, tab TEXT, dept TEXT, unit TEXT, position TEXT,
+    late TEXT, material REAL, score REAL, workshop INTEGER NOT NULL DEFAULT 0, format TEXT, PRIMARY KEY (year, topic, name)
+);
+-- «Skills HUB» (see skills.py): people of each stream, tests (0–1) and
+-- homework marks (0–10) of the 7 modules as JSON lists.
+CREATE TABLE IF NOT EXISTS skills_participants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    year INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    tab TEXT,
+    region TEXT,
+    store TEXT,
+    position TEXT,
+    segment TEXT,
+    tests TEXT NOT NULL,
+    homework TEXT NOT NULL,
+    status TEXT
 );
 -- reserve status set by hand ("Статуси резерву"), per person and programme;
 -- pid = tab number (or p<participant id> when not found in the history).
@@ -205,7 +262,8 @@ CREATE TABLE IF NOT EXISTS feed_jobs (
     started_at TEXT NOT NULL,
     finished_at TEXT,
     by_login TEXT,
-    result TEXT                    -- JSON
+    result TEXT,                   -- JSON
+    beat_at TEXT                   -- last sign of life of the running thread
 );
 CREATE TABLE IF NOT EXISTS store_regions (
     store TEXT PRIMARY KEY,
@@ -232,6 +290,67 @@ CREATE TABLE IF NOT EXISTS company_history (
 CREATE INDEX IF NOT EXISTS idx_company_history_tab ON company_history(tab);
 CREATE TABLE IF NOT EXISTS company_history_staging (
     tab TEXT NOT NULL, name TEXT, position TEXT, dept TEXT, unit TEXT, status TEXT, date_start TEXT, date_end TEXT
+);
+-- «Leader Hub КЦ»: the contact-centre programme toward «старша зміна» — the
+-- application form with the selection / training columns (see kc_reserve.py)
+CREATE TABLE IF NOT EXISTS kc_lh_participants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    year INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    tabs TEXT,
+    direction TEXT, position TEXT, manager TEXT, category TEXT, quality REAL,
+    selection TEXT, status TEXT, comment TEXT, comment2 TEXT, practical TEXT, applied_at TEXT
+);
+CREATE TABLE IF NOT EXISTS kc_lh_streams (
+    year INTEGER PRIMARY KEY, date_start TEXT, date_end TEXT
+);
+-- statuses set by hand (pid = tab number in «Історія працівника (компанія)»):
+-- «Потенційний» for anyone in the КЦ, «Не в резерві» to take someone out
+CREATE TABLE IF NOT EXISTS kc_reserve_status (
+    pid TEXT PRIMARY KEY, status TEXT NOT NULL, note TEXT, updated_at TEXT, updated_by TEXT
+);
+-- comments on people in the КЦ reserve (the КЦ team and HR КЦ)
+CREATE TABLE IF NOT EXISTS kc_reserve_notes (
+    pid TEXT PRIMARY KEY, note TEXT NOT NULL, updated_at TEXT, updated_by TEXT
+);
+-- «Стартове навчання» КЦ (see kc_start.py). Trainees: Feed «Наставництво
+-- Контакт-Центр» (cc-tutoring) collected sync by sync — Feed only lists who is
+-- in a programme right now — plus the customer's own list imported once.
+-- key = the name normalised (kc_start.name_key)
+CREATE TABLE IF NOT EXISTS kc_trainees (
+    key TEXT PRIMARY KEY, name TEXT NOT NULL, user_id INTEGER, prog TEXT, start TEXT, active INTEGER,
+    dept TEXT, grp TEXT, pos TEXT, fs TEXT, steps_done INTEGER, steps_cnt INTEGER,
+    mentor TEXT, fmt TEXT, hist_st TEXT, hist_reason TEXT, hist_init TEXT,
+    source TEXT, seen_at TEXT
+);
+-- CSAT of the newcomers: the 1–5 answer to «навчальний матеріал…» in the
+-- programme's last eNPS form; key = Feed user id, or "import:N" for the
+-- answers taken over from the customer's dashboard
+CREATE TABLE IF NOT EXISTS kc_csat (
+    key TEXT PRIMARY KEY, name TEXT, score INTEGER NOT NULL, answered_at TEXT
+);
+-- training groups 2022–… («Групи навчання»), replaced by year on import
+CREATE TABLE IF NOT EXISTS kc_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, y TEXT NOT NULL, set_date TEXT, name TEXT, dir TEXT, grp TEXT,
+    mentor TEXT, score REAL, st TEXT, reason TEXT, reason_d TEXT, fmt TEXT, init TEXT, src TEXT
+);
+-- adaptation statuses set by the КЦ training team (key = kc_trainees.key)
+CREATE TABLE IF NOT EXISTS kc_trainee_status (
+    key TEXT PRIMARY KEY, status TEXT, why TEXT, mgr TEXT, hr TEXT, updated_at TEXT, updated_by TEXT
+);
+-- small values entered by hand: "bi" (BI «Ефективність стажерів КЦ»), "csat_meta"
+CREATE TABLE IF NOT EXISTS kc_values (
+    k TEXT PRIMARY KEY, v TEXT NOT NULL, updated_at TEXT, updated_by TEXT
+);
+-- КЦ KPI by half-year (kc_kpi.py): targets / weights, focuses, manual values
+CREATE TABLE IF NOT EXISTS kc_kpi (
+    period TEXT NOT NULL, k TEXT NOT NULL, v TEXT NOT NULL, updated_at TEXT, updated_by TEXT,
+    PRIMARY KEY (period, k)
+);
+-- КЦ trainings journal («Щоденне навчання» → «Тренінги»), fields in data (JSON)
+CREATE TABLE IF NOT EXISTS kc_trainings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL, created_by TEXT, created_login TEXT,
+    created_at TEXT, updated_at TEXT, updated_by TEXT
 );
 CREATE TABLE IF NOT EXISTS data_uploads (
     kind TEXT PRIMARY KEY,
@@ -432,6 +551,9 @@ DEFAULT_POSITIONS = [
     ("Комірник", "back", 0),
     ("Вантажник", "back", 0),
     ("Сервіс менеджер", "back", 0),
+    # Feed's current titles
+    ("Продавець непродовольчих товарів", "front", 0),
+    ("Фахівець по роботі з комп`ютерними системами", "front", 0),
 ]
 
 
@@ -479,9 +601,24 @@ def init_db():
     lh_cols = [r["name"] for r in conn.execute("PRAGMA table_info(lh_participants)").fetchall()]
     if lh_cols and "stages" not in lh_cols:
         conn.execute("ALTER TABLE lh_participants ADD COLUMN stages TEXT")
+    # Leader Hub КЦ 2024–2025 (the training team's data.json): test and homework, %,
+    # the department on the start date; source = 'team' — not the КЦ department's own file
+    kclh_cols = [r["name"] for r in conn.execute("PRAGMA table_info(kc_lh_participants)").fetchall()]
+    for col, coltype in (("test", "REAL"), ("homework", "REAL"), ("dept_start", "TEXT"), ("source", "TEXT")):
+        if kclh_cols and col not in kclh_cols:
+            conn.execute(f"ALTER TABLE kc_lh_participants ADD COLUMN {col} {coltype}")
+    job_cols = [r["name"] for r in conn.execute("PRAGMA table_info(feed_jobs)").fetchall()]
+    if job_cols and "beat_at" not in job_cols:
+        conn.execute("ALTER TABLE feed_jobs ADD COLUMN beat_at TEXT")
     trainee_cols = [r["name"] for r in conn.execute("PRAGMA table_info(trainees)").fetchall()]
     if trainee_cols and "success" not in trainee_cols:
         conn.execute("ALTER TABLE trainees ADD COLUMN success INTEGER")
+    # 2026-12-02: «Leader Hub 2.0» left «Проєкти» (it lives in «Кадровий резерв»);
+    # its periods are deleted once (details go with them, ON DELETE CASCADE)
+    if not conn.execute("SELECT 1 FROM app_meta WHERE key = 'drop_project_lh2'").fetchone():
+        conn.execute("DELETE FROM periods WHERE stream_type = 'project' "
+                     "AND REPLACE(LOWER(TRIM(stream_key)), ' ', '') = 'leaderhub2.0'")
+        conn.execute("INSERT OR IGNORE INTO app_meta (key, value) VALUES ('drop_project_lh2', 1)")
     rs_cols = [r["name"] for r in conn.execute("PRAGMA table_info(reserve_status)").fetchall()]
     if rs_cols and "updated_by" not in rs_cols:
         conn.execute("ALTER TABLE reserve_status ADD COLUMN updated_by TEXT")
@@ -507,7 +644,19 @@ def init_db():
              (30, "hr", "position", "contains", "менеджер з персоналу", "Регіональна команда · HR"),
              (31, "hr", "position", "contains", "начальник регіонального управління продажу", "Регіональна команда · Регіонал"),
              (32, "hr", "position", "contains", "керівник групи ІТ", "Регіональна команда · Тім лід")])
+    # the КЦ training team (agreed 2026-12-07), added once — a rule deleted
+    # on the «Доступ» page stays deleted
+    if not conn.execute("SELECT 1 FROM data_uploads WHERE kind = 'seed_kc_roles'").fetchone():
+        conn.executemany(
+            "INSERT INTO access_rules (priority, role, field, op, value, label) VALUES (?,?,?,?,?,?)",
+            [(40, "kc_lead", "position", "contains", "керівник відділу навчання КЦ", "Керівник відділу навчання КЦ"),
+             (41, "kc", "position", "contains", "навчання КЦ", "Фахівець з навчання КЦ")])
+        conn.execute("INSERT INTO data_uploads (kind, rows, uploaded_at) VALUES ('seed_kc_roles', 2, datetime('now'))")
     _renormalize_aep_names(conn)
+    # Feed's current titles of the sellers / IT specialists got into «Бек» by
+    # default; only while nobody has classified them by hand
+    conn.execute("UPDATE positions_config SET segment = 'front', needs_classification = 0 WHERE needs_classification = 1 "
+                 "AND position IN ('Продавець непродовольчих товарів', 'Фахівець по роботі з комп`ютерними системами')")
     for position, segment, first_line in DEFAULT_POSITIONS:
         conn.execute(
             "INSERT OR IGNORE INTO positions_config (position, segment, first_line, needs_classification) "

@@ -91,13 +91,38 @@ def name_key(name):
     return " ".join(re.sub(r"[^\w' -]", " ", s).split())
 
 
+_HFIELDS = ("tab", "name", "position", "store", "status", "date_start", "date_end")
+_HIDX = {k: i for i, k in enumerate(_HFIELDS)}
+
+
+class _HRow(tuple):
+    """One employee-history row: a tuple read like a dict (r["store"], r.get("tab")).
+    ~136k of them are held while the reserve is computed — as dicts they took
+    ~135 MB, as tuples with shared strings a fraction of it (the server ran out
+    of memory when both workers recomputed at once, 2026-12-04)."""
+    __slots__ = ()
+
+    def __getitem__(self, key):
+        return tuple.__getitem__(self, _HIDX[key] if isinstance(key, str) else key)
+
+    def get(self, key, default=None):
+        i = _HIDX.get(key)
+        return default if i is None else tuple.__getitem__(self, i)
+
+
 def _history_by_tab(conn):
-    by_tab = {}
-    for r in conn.execute(
+    by_tab, shared = {}, {}
+    cur = conn.execute(
         "SELECT tab, name, position, store, status, date_start, date_end FROM employee_history "
-        "ORDER BY tab, date_start"
-    ).fetchall():
-        by_tab.setdefault(r["tab"], []).append(dict(r))
+        "ORDER BY tab, date_start")
+    while True:
+        chunk = cur.fetchmany(5000)  # not fetchall(): no full list of sqlite rows on top
+        if not chunk:
+            break
+        for r in chunk:
+            # one copy of each repeated value (stores, posts, dates, names)
+            row = _HRow(shared.setdefault(v, v) if v is not None else None for v in tuple(r))
+            by_tab.setdefault(row[0], []).append(row)
     return by_tab
 
 

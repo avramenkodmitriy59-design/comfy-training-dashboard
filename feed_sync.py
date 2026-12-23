@@ -97,6 +97,22 @@ class FeedClient:
                 "Referer": self.base_url + "feed/",
             },
         )
+        return self._data(raw)
+
+    def get(self, path):
+        """GET a Feed API module path (e.g. "feed/cc-tutoring/get?lang=ua") -> `data`."""
+        raw = self._request(
+            self.api_url + path,
+            headers={
+                "Authorization": "Basic " + self._app_basic_auth(),
+                "Origin": self.base_url.rstrip("/"),
+                "Referer": self.base_url + "feed/",
+            },
+        )
+        return self._data(raw)
+
+    @staticmethod
+    def _data(raw):
         try:
             resp = json.loads(raw)
         except ValueError as e:
@@ -166,12 +182,13 @@ def allowed_regions(client):
 # positions, every training of the period selected. `period` is one of
 # Feed's fixed relative ranges (see relative_quarter_period) — Feed has no
 # arbitrary date range for this report.
-def _report_filter(period="current_quarter", for_att=False, att_period=None, att_type=None, schedule_ids=None):
+def _report_filter(period="current_quarter", for_att=False, att_period=None, att_type=None, schedule_ids=None,
+                   report_type="type_shops"):
     return {
         "reportContext": "users", "forAttOnly": for_att, "attType": att_type,
         "scheduleId": 0, "scheduleIds": schedule_ids or [], "for_course": False,
         "positions": [], "period": period, "regId": 0, "magId": 0,
-        "reportType": "type_shops", "lang": "ua", "attPeriod": att_period,
+        "reportType": report_type, "lang": "ua", "attPeriod": att_period,
     }
 
 
@@ -294,6 +311,69 @@ def fetch_overall_report(client, period):
     return _fetch_report(client, {**_report_filter(period), "positions": positions})
 
 
+# Контакт-центр: the same "Звіт по заняттях" with «КЦ» picked (reportType
+# type_cc). Feed's own page sends no positions for it (all of КЦ); its
+# «Регіон» is the department (Відділ продажу, Відділ скарг…) and «Магазин»
+# the group (група продажу 1…). Attestation comes as one report for every
+# КЦ attestation trainings are listed in "Звіт по заняттях" with the type
+# "cc" — kept out of the stores' attestation. КЦ attestation itself comes from
+# "Звіт з АТТ" with «КЦ» picked (see fetch_cc_attestation), like sellers.
+CC_ATT_TYPE = "cc"
+# КЦ structure in Feed doesn't match the real one: «Регіон» holds a top
+# level (Відділ продажу, Контакт-Центр, ООО Комфи-Трейд…), «Магазин» a group
+# or department. The dashboard shows the departments as the КЦ training team
+# has them (their dashboard, 2026-12-07) in region and the Feed group in store;
+# the block (Продажі / Сервіс) and company (COMFY / Let'scall) above a
+# department — see KC_DEPTS in app.js.
+def _cc_unit(reg, mag):
+    low, rlow = mag.lower(), reg.lower()
+    group = mag[:1].upper() + mag[1:] if mag else reg
+    if "гамма" in rlow:  # ТОВ Гамма Консалтинг works as the sales groups
+        return "Групи продажу", "Гамма Консалтинг"
+    if low.startswith("група продажу"):
+        return "Групи продажу", group
+    if "складних замовлень" in low or "оранж" in low:
+        return "Оранж (складні замовлення)", group
+    if low.startswith("група скарг") or reg == "Відділ скарг":
+        return "Відділ підтримки", group
+    if "соціальних медіа" in low or " чаті" in low or " чату" in low:
+        return "Чат і соц. медіа", group
+    if "безготівков" in low:
+        return "Безготівкові оплати", group
+    if "підтримки продажу" in low:
+        return "СПП", group
+    if "телемаркетинг" in low:
+        return "Телемаркетинг", group
+    if "контролю якості" in low:
+        return "Контроль якості", group
+    if "аутсорс" in low:  # ООО Комфи-Трейд — Let'scall
+        return "Аутсорсинг", group
+    if low.startswith("адміністрація") or "комфи-трейд" in rlow:
+        return "Адміністрація КЦ", group
+    name = mag or reg
+    return name, name
+
+
+def _cc_departments(rows):
+    for r in rows or []:
+        r["region"], r["store"] = _cc_unit(str(r.get("region") or "").strip(), str(r.get("store") or "").strip())
+        if r["store"] == "Гамма Консалтинг":  # works as the sales groups' operators
+            r["position"] = CC_GAMMA_POSITION
+    return rows
+
+
+def fetch_cc_overall(client, period):
+    rows = _cc_departments(_fetch_report(client, _report_filter(period, report_type="type_cc")))
+    # the КЦ training team counts an unpassed lesson as 0% (agreed 2026-12-07):
+    # the person's mark is the average over every assigned lesson
+    for r in rows or []:
+        if r.get("topics"):
+            r["score"] = round(sum(t["mark"] or 0 for t in r["topics"]) / len(r["topics"]), 2)
+    return rows
+
+
+
+
 # "Звіти → Звіт з АТТ" (feed/show/reports/att) with "Для АТТ", "Тільки
 # відповіді за період" and position "Продавець" — the only Feed source for
 # sellers' attestation. Unlike "Звіт по заняттях" it has no export button and
@@ -309,6 +389,69 @@ def _seller_filter(period):
     }
 
 
+def _cc_att_filter(period):
+    # Feed's page drops the positions when «КЦ» is picked (all of КЦ)
+    return {**_seller_filter(period), "reportType": "type_cc", "positions": []}
+
+
+# КЦ attestation by the training team's rules (agreed 2026-12-07): Feed's
+# final mark per person («Звіт з АТТ» → КЦ, one request per period — the
+# per-topic detail would be ~480 requests). Where attestation is:
+# - Чат і соц. медіа, Групи продажу — every assignment (report without «Для АТТ»);
+# - СПП, Аутсорсинг — only assignments marked for АТТ («Для АТТ» on);
+# - the other departments have none.
+# Operators are rated by quarter, СПП and Аутсорсинг by month too.
+CC_ATT_ALL = ("Чат і соц. медіа", "Групи продажу")
+CC_ATT_MARKED = ("СПП", "Аутсорсинг")
+# Who is attested (the training team's rules from 2026-12-17): line staff,
+# senior sellers and coordinators; not the managers and not the social media
+# specialists (in «Чат і соц. медіа» only the chat is attested).
+CC_GAMMA_POSITION = "Фахівець із зв`язків зі споживачами"  # Гамма Консалтинг counts as an operator
+
+
+# Position levels as in the training team's directory of КЦ positions (mirrored
+# in app.js, kcLevel): the lead of telemarketing is a manager there, the
+# «Адміністратор блоку…» of the chat is line staff.
+_CC_MANAGER_RE = re.compile(r"керівник|начальник|суперви[зс]|супервіз|про[еє]кт-менеджер|team-lead|"
+                            r"провідний фахівець відділу телемаркетингу", re.I)
+_CC_SENIOR_RE = re.compile(r"координац|старший продавець|провідний фахівець", re.I)
+
+
+def cc_level(position):
+    """«Керівник» / «Старший» / «Лінійний»."""
+    p = position or ""
+    return "Керівник" if _CC_MANAGER_RE.search(p) else "Старший" if _CC_SENIOR_RE.search(p) else "Лінійний"
+
+
+def cc_attested(position):
+    return cc_level(position) != "Керівник" and "соціальних медіа" not in (position or "").lower()
+
+
+def _cc_att_rows(client, period, att_only):
+    """-> (the attestation departments' rows, every department's rows)."""
+    flt = {**_cc_att_filter(period), "forAttOnly": att_only}
+    client.post("feed/reports/initAttReport", flt)
+    rows = _cc_departments(_att_report_rows(client.post("feed/reports/getAttReport", flt) or []))
+    keep = CC_ATT_MARKED if att_only else CC_ATT_ALL
+    for r in rows:
+        # no answers = 0% (as Feed counts it): the mark doubles as «progress»,
+        # so the average over everyone is the knowledge level and the
+        # progress buckets are the зони (< 70 / 70–89 / ≥ 90)
+        r["progress"] = r["score"]
+    return [r for r in rows if r["region"] in keep and cc_attested(r["position"])], rows
+
+
+def fetch_cc_attestation(client, period, months=False, with_all=False):
+    """КЦ attestation for `period` (current_/previous_ quarter, month or
+    year): operators from the report without «Для АТТ», СПП / Аутсорсинг
+    from the one with it. months=True — a month: СПП / Аутсорсинг only.
+    with_all=True -> (rows, every department's marks without «Для АТТ» —
+    «Щоденне навчання»: заняття + товарні призначення)."""
+    rows, everyone = ([], None) if months else _cc_att_rows(client, period, False)
+    rows = rows + _cc_att_rows(client, period, True)[0]
+    return (rows, everyone) if with_all else rows
+
+
 def fetch_sellers_report(client, period):
     """Sellers' attestation marks in `period` ("current_quarter" /
     "previous_quarter"), as dashboard rows. Same shape the manual Продавець
@@ -319,7 +462,11 @@ def fetch_sellers_report(client, period):
     so they show under "Ще не розпочали" instead of dragging the average
     score down as a 0%."""
     client.post("feed/reports/initAttReport", _seller_filter(period))
-    entries = client.post("feed/reports/getAttReport", _seller_filter(period)) or []
+    return _att_report_rows(client.post("feed/reports/getAttReport", _seller_filter(period)) or [])
+
+
+def _att_report_rows(entries):
+    """«Звіт з АТТ» entries -> dashboard rows (see fetch_sellers_report)."""
     rows = []
     for e in entries:
         if not e.get("user_id"):
@@ -340,6 +487,18 @@ def fetch_sellers_report(client, period):
     return rows
 
 
+# «Наставництво Контакт-Центр» (feed/show/tutoring/cc): the КЦ newcomers in a
+# start programme right now — programme steps, the final FS test (see kc_start.py)
+def fetch_cc_trainees(client):
+    data = client.get("feed/cc-tutoring/get?lang=ua") or {}
+    return data.get("rows") or []
+
+
+def fetch_cc_newbie(client, user_id):
+    """One trainee's card — with the survey answers (CSAT)."""
+    return client.get(f"feed/cc-tutoring/newbie/{int(user_id)}?lang=ua") or {}
+
+
 # "Наставництво → Премія за наставництво" (feed/show/cabinet/tutoring): every
 # trainee whose internship was planned to end in the given month — sellers
 # and back-office positions, successful or not (the .xls export only lists
@@ -350,19 +509,22 @@ def fetch_trainees(client, year, month):
 
 
 def dismissed_during_internship(entry):
-    """Dismissed before the internship's planned end — left out of the KPI
-    (didn't complete it). Someone dismissed AFTER finishing still counts:
-    they did complete the internship (same as BI "Ефективність стажерів",
-    which keeps them under "Статус на сьогодні: звільнений")."""
-    blocked_on = str((entry.get("user") or {}).get("date_block") or "")[:10]
+    """Dismissed before the internship's planned end — in the success
+    rate they count as not successful (agreed 2026-12-22). Someone dismissed
+    AFTER finishing is judged by their result: they did complete the internship (same as BI "Ефективність стажерів",
+    which keeps them under "Статус на сьогодні: звільнений").
+    Feed names the dismissal date differently: date_block for sellers,
+    block_date for back-office positions."""
+    user = entry.get("user") or {}
+    blocked_on = str(user.get("date_block") or user.get("block_date") or "")[:10]
     planned_end = str((entry.get("process") or {}).get("date_end_plan") or "")[:10]
     return bool(blocked_on) and (not planned_end or blocked_on < planned_end)
 
 
 def trainee_success(entry):
     """Whether a trainee passed their internship, by the 2027 KPI rule — or
-    None when it can't be judged (dismissed during the internship — left out
-    of the KPI entirely; a seller with no sales targets yet is still
+    None when it can't be judged (dismissed during the internship — the
+    `dismissed` flag makes them not successful; a seller with no sales targets yet is still
     mid-evaluation).
     Seller: met BOTH the sales-per-hour norm (2nd category −20%) and the
     services + accessories norm — in the shop where they worked the most
@@ -393,16 +555,24 @@ TRAINEE_TYPE_LABELS = {
     "prod": "Продавець", "kass": "Касир", "klad": "Комірник", "sm": "Сервіс менеджер", "tv": "Товарознавець",
 }
 
+EXAM_NOT_TAKEN = "Підсумковий іспит: не складено"
+
+
+def _pct(v):
+    """Feed sends CSI and % of sales as a fraction: 0.875 -> 87.5"""
+    return v * 100 if isinstance(v, (int, float)) else None
+
+
 # kpi[].results keys (back-office) -> how to show a failed criterion
 _BACK_CRITERIA = {
     "mark": ("Підсумковий іспит", lambda v: v.get("pps_mark"), "{:.0f}%"),
-    "satisfaction": ("CSI (задоволеність)", lambda v: (v.get("csi") or {}).get("satisfaction"), "{:.0f}%"),
+    "satisfaction": ("CSI (задоволеність)", lambda v: _pct((v.get("csi") or {}).get("satisfaction")), "{:.0f}%"),
     "errors": ("Помилки", lambda v: v.get("kass_errors", v.get("process_errors")), "{:.0f}"),
     # Feed sends seconds (pass/fail split sits at ~600 s = 10 min)
     "assembly_orders_duration": ("Швидкість збору замовлень",
                                  lambda v: (v.get("assembly_orders_duration") or 0) / 60 or None, "{:.1f} хв"),
     "percent_sales": ("% продажів після повернення",
-                      lambda v: (v.get("sales_after_return") or {}).get("percent_sales"), "{:.1f}%"),
+                      lambda v: _pct((v.get("sales_after_return") or {}).get("percent_sales")), "{:.1f}%"),
 }
 
 
@@ -433,5 +603,8 @@ def trainee_failure_reasons(entry):
             continue
         label, getter, fmt = _BACK_CRITERIA.get(key, (key, lambda v: None, "{}"))
         value = getter(values)
+        if key == "mark" and not value:  # 0 = no exam yet, not a zero mark
+            reasons.append(EXAM_NOT_TAKEN)
+            continue
         reasons.append(f"{label}: {fmt.format(value)}" if isinstance(value, (int, float)) else label)
     return reasons
